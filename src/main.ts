@@ -57,6 +57,7 @@ hud = new Hud({
       game.actors.find((a) => a.id === agentId)?.agent ??
       DIRECTORS.find((d) => d.id === agentId)!;
     hud.openChat(agent, game.chatHistory.get(agentId) ?? [], meetingChat);
+    api.state().then((state) => hud.setState(state)).catch(() => undefined);
     return reply;
   },
   summon: () => game.summonGrokBot(),

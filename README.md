@@ -13,26 +13,48 @@ npm run dev
 
 Then open [http://127.0.0.1:5173](http://127.0.0.1:5173).
 
-Production:
+Production, including phone browsers:
 
 ```bash
 npm start
 ```
 
-No API keys are required. The village runs in a smart local mode at $0. Optional OpenAI-compatible or Ollama brains:
+`npm start` builds the frontend and serves `dist/` plus `/api/*` from one Node process. Tap the map to walk, and use the HUD buttons on a phone.
+
+No API keys are required. The village runs in a smart local mode at $0. The HUD badge reads **Local mode · $0**.
+
+To power every house with its assigned model, set one OpenRouter key:
 
 ```bash
-# OpenAI-compatible
-export OPENAI_API_KEY=...
-export OPENAI_BASE_URL=https://api.openai.com/v1   # optional
-export OPENAI_MODEL=gpt-4o-mini                    # optional
-
-# Local Ollama
-export OLLAMA_HOST=http://127.0.0.1:11434
-export OLLAMA_MODEL=llama3.2
+cp .env.example .env
+# put your key in OPENROUTER_API_KEY, then:
+export OPENROUTER_API_KEY=your_key_here
+npm run dev
 ```
 
-Never commit keys. The server reads them from the environment only.
+When the key is present, the HUD badge reads **OpenRouter Live**. Chat replies and Deliverable Cards show which model answered. If OpenRouter is unreachable, the village falls back to local mode and the badge says so.
+
+Default OpenRouter models:
+
+| Agent | Default model | Override |
+| --- | --- | --- |
+| Grok Bot | `x-ai/grok-3-mini` | `OPENROUTER_MODEL_GROK_BOT` |
+| ChatGPT / Project Zeus | `openai/gpt-4o-mini` | `OPENROUTER_MODEL_ZEUS` |
+| Meta AI / Gadget Grove | `meta-llama/llama-3.3-70b-instruct` | `OPENROUTER_MODEL_GADGET` |
+| Gemini + Canva / KDP | `google/gemini-2.5-flash` | `OPENROUTER_MODEL_KDP` |
+| Perplexity / Research | `perplexity/sonar` | `OPENROUTER_MODEL_RESEARCH` |
+| Claude / Play Store | `anthropic/claude-3.7-sonnet` | `OPENROUTER_MODEL_PLAY` |
+| Zeely / Marketing | `openai/gpt-4o-mini` | `OPENROUTER_MODEL_MARKETING` |
+
+Optional legacy OpenAI-compatible or Ollama settings still work when `OPENROUTER_API_KEY` is unset:
+
+```bash
+export OPENAI_API_KEY=...
+export OPENAI_BASE_URL=https://api.openai.com/v1
+export OLLAMA_HOST=http://127.0.0.1:11434
+```
+
+Never commit keys. The server reads them from the environment only and never sends them to the browser.
 
 ## Controls
 
@@ -105,7 +127,7 @@ Blocked actions show **Blocked — Human Approval Required** and land in the App
 - **Vite + TypeScript + HTML5 Canvas** client: town map, interiors, 12-pose chibi sprites, A* pathfinding, HUD
 - **Local Node server** (`server/index.ts`): reads and writes agent markdown, tasks, approvals, and optional LLM calls
 - **Shared logic** (`src/shared/`): map, walkability mask, pathfinding, task routing, guardrails
-- **Tests** (`tests/`): paths from the square to all 7 doors, routing, guardrails, and the official AI roster
+- **Tests** (`tests/`): paths from the square to all 7 doors, routing, guardrails, the official AI roster, and OpenRouter model selection
 
 ```bash
 npm test
@@ -115,4 +137,4 @@ npm run build
 
 ## Local mode
 
-If no LLM environment variables are set, directors still produce Deliverable Cards from the task, persona, and memory files. Chat stays in character with short local replies. That keeps the village playable offline and free.
+If `OPENROUTER_API_KEY` is unset, directors still produce Deliverable Cards from the task, persona, and memory files. Chat stays in character with short local replies. That keeps the village playable offline and free.

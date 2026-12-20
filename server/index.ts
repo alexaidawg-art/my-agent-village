@@ -6,6 +6,13 @@ import { createServer as createViteServer } from "vite";
 import { DIRECTORS, ALL_SEEDED_AGENTS } from "../src/shared/org";
 import { routeTask } from "../src/shared/routing";
 import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
+import {
+  completeOpenRouter,
+  localStatus,
+  openRouterKeyPresent,
+  openRouterStatus,
+  type LlmStatus,
+} from "../src/shared/openrouter";
 
 function approvalAction(action: GuardedAction): ApprovalRecord["action"] | null {
   if (action === "spend" || action === "publish" || action === "email_send" || action === "hire") return action;
@@ -27,6 +34,25 @@ interface Deliverable {
   takeaways: string[];
   draftEmail?: string;
   needsApproval?: GuardedAction | null;
+  model?: string;
+  provider?: string;
+}
+
+let lastOpenRouterFallback = false;
+
+function currentLlmStatus(): LlmStatus {
+  if (openRouterKeyPresent()) return openRouterStatus(process.env, lastOpenRouterFallback);
+  const legacy = llmConfig();
+  if (legacy.enabled) {
+    return {
+      enabled: true,
+      provider: legacy.provider,
+      badge: `LLM: ${legacy.provider}`,
+      fallback: false,
+      models: {},
+    };
+  }
+  return localStatus(false);
 }
 
 interface TaskRecord {
@@ -121,7 +147,21 @@ function llmConfig(): { enabled: boolean; provider: string; base?: string; key?:
   return { enabled: false, provider: "local" };
 }
 
-async function llmComplete(system: string, user: string): Promise<string | null> {
+async function llmComplete(
+  system: string,
+  user: string,
+  slug: string,
+): Promise<{ text: string; model: string; provider: string } | null> {
+  if (openRouterKeyPresent()) {
+    const result = await completeOpenRouter({ slug, system, user });
+    if (result) {
+      lastOpenRouterFallback = false;
+      return { text: result.text, model: result.model, provider: "openrouter" };
+    }
+    lastOpenRouterFallback = true;
+    return null;
+  }
+
   const cfg = llmConfig();
   if (!cfg.enabled || !cfg.base) return null;
   try {
@@ -142,7 +182,8 @@ async function llmComplete(system: string, user: string): Promise<string | null>
     });
     if (!res.ok) return null;
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
-    return data.choices?.[0]?.message?.content ?? null;
+    const text = data.choices?.[0]?.message?.content ?? null;
+    return text ? { text, model: cfg.model || "unknown", provider: cfg.provider } : null;
   } catch {
     return null;
   }
@@ -190,6 +231,8 @@ function localDeliverable(task: string, slug: string, directorName: string): Del
     ],
     draftEmail,
     needsApproval: risk,
+    model: "local-village",
+    provider: "local",
   };
 }
 
@@ -198,16 +241,19 @@ async function makeDeliverable(task: string, slug: string, directorName: string)
   const llm = await llmComplete(
     `${files.persona}\n\nYou write concise village deliverables for Alex. Never claim an email was sent, money was spent, or anything was published live. Return plain text with a title, summary, 3 sections, and 3 takeaways.`,
     `Task: ${task}\nMemory:\n${files.memory}`,
+    slug,
   );
-  if (!llm) return localDeliverable(task, slug, directorName);
   const local = localDeliverable(task, slug, directorName);
+  if (!llm) return local;
   return {
     ...local,
-    summary: llm.slice(0, 1200),
+    summary: llm.text.slice(0, 1200),
     sections: [
-      { heading: "LLM draft", body: llm.slice(0, 4000) },
+      { heading: "Model draft", body: llm.text.slice(0, 4000) },
       ...local.sections.slice(1),
     ],
+    model: llm.model,
+    provider: llm.provider,
   };
 }
 
@@ -237,13 +283,13 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
 
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
-      const llm = llmConfig();
+      const llm = currentLlmStatus();
       json(res, 200, {
         agents: agentList(),
         tasks: rt.tasks,
         approvals: rt.approvals,
         hired: rt.hired,
-        llm: { enabled: llm.enabled, provider: llm.provider },
+        llm,
       });
       return true;
     }
@@ -320,9 +366,10 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       const llm = await llmComplete(
         `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
         message,
+        slug === "alex" ? "grok-bot" : slug,
       );
       const reply =
-        llm ||
+        llm?.text ||
         `${name}: I heard you. "${message}". ${
           seeded?.role === "cos"
             ? "I can route that, fetch a director, or open the to-do list."
@@ -330,7 +377,12 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
             ? `${seeded.personality} I am ${seeded.aiBrain}${seeded.villageName ? `, village name ${seeded.villageName}` : ""}.`
             : seeded?.personality || "I'll note that for the director."
         }`;
-      json(res, 200, { reply, speaker: name });
+      json(res, 200, {
+        reply,
+        speaker: name,
+        model: llm?.model || "local-village",
+        provider: llm?.provider || "local",
+      });
       return true;
     }
 

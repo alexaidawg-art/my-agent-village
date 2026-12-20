@@ -62,7 +62,8 @@ export class Hud {
     this.state = state;
     const pill = this.root.querySelector(".llm-pill");
     if (pill) {
-      pill.textContent = state.llm.enabled ? `LLM: ${state.llm.provider}` : "Local mode · $0 · no API keys";
+      pill.textContent = state.llm.badge || (state.llm.enabled ? "OpenRouter Live" : "Local mode · $0");
+      pill.classList.toggle("live", state.llm.provider === "openrouter" && !state.llm.fallback);
     }
   }
 
@@ -70,7 +71,7 @@ export class Hud {
     this.root.innerHTML = `
       <div class="hud-top">
         <div class="brand">MY AGENT VILLAGE</div>
-        <span class="llm-pill">Local mode · $0 · no API keys</span>
+        <span class="llm-pill">Local mode · $0</span>
       </div>
       <div class="hud-tabs">
         ${TABS.map((t) => `<button class="tab ${this.view === t.id ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("")}
@@ -247,7 +248,7 @@ export class Hud {
     });
   }
 
-  openChat(agent: AgentDef, history: { who: string; text: string }[], meeting = false): void {
+  openChat(agent: AgentDef, history: { who: string; text: string; model?: string }[], meeting = false): void {
     this.chatAgent = agent;
     const portrait = portraitDataUrl(agent);
     this.overlay.innerHTML = `
@@ -268,7 +269,14 @@ export class Hud {
             : ""
         }
         <div class="history">
-          ${history.map((h) => `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${h.who}:</strong> ${escapeHtml(h.text)}</div>`).join("")}
+          ${history
+            .map(
+              (h) =>
+                `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${h.who}:</strong> ${escapeHtml(h.text)}${
+                  h.model ? `<div class="model-line">Model: ${escapeHtml(h.model)}</div>` : ""
+                }</div>`,
+            )
+            .join("")}
         </div>
         <textarea id="chat-input" rows="2" placeholder="Say something…"></textarea>
         <div class="row">
@@ -321,6 +329,7 @@ export class Hud {
         <div class="modal deliverable">
           <h2>Deliverable Card</h2>
           <h3>${escapeHtml(d.title)}</h3>
+          <p class="model-line">Answered by ${escapeHtml(d.model || "local-village")} · ${escapeHtml(d.provider || "local")}</p>
           <p>${escapeHtml(d.summary)}</p>
           ${d.sections.map((s) => `<h3>${escapeHtml(s.heading)}</h3><p>${escapeHtml(s.body)}</p>`).join("")}
           <h3>Takeaways</h3>

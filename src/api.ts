@@ -22,6 +22,8 @@ export interface Deliverable {
   takeaways: string[];
   draftEmail?: string;
   needsApproval?: "spend" | "publish" | "email_send" | null;
+  model?: string;
+  provider?: string;
 }
 
 export interface ApprovalRecord {
@@ -37,7 +39,13 @@ export interface VillageState {
   tasks: TaskRecord[];
   approvals: ApprovalRecord[];
   hired: { id: string; name: string; directorId: string; slug: string }[];
-  llm: { enabled: boolean; provider: string };
+  llm: {
+    enabled: boolean;
+    provider: string;
+    badge: string;
+    fallback: boolean;
+    models: Record<string, string>;
+  };
 }
 
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
@@ -65,7 +73,7 @@ export const api = {
     }),
   completeTask: (id: string) => json<TaskRecord>(`/api/tasks/${id}/complete`, { method: "POST" }),
   chat: (agentId: string, message: string) =>
-    json<{ reply: string; speaker: string }>("/api/chat", {
+    json<{ reply: string; speaker: string; model: string; provider: string }>("/api/chat", {
       method: "POST",
       body: JSON.stringify({ agentId, message }),
     }),

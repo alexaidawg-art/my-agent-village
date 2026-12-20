@@ -43,7 +43,7 @@ interface Actor {
 
 export interface GameHooks {
   onHint: (text: string) => void;
-  onChat: (agent: AgentDef, history: { who: string; text: string }[]) => void;
+  onChat: (agent: AgentDef, history: { who: string; text: string; model?: string }[]) => void;
   onDeliverable: (task: TaskRecord) => void;
   onBlocked: (title: string, message: string) => void;
   onState: (state: VillageState) => void;
@@ -75,7 +75,7 @@ export class Game {
   camY = 0;
   scale = 3;
   hooks: GameHooks;
-  chatHistory = new Map<string, { who: string; text: string }[]>();
+  chatHistory = new Map<string, { who: string; text: string; model?: string }[]>();
   hired: AgentDef[] = [];
   pendingTask: TaskRecord | null = null;
   lastM = 0;
@@ -302,7 +302,7 @@ export class Game {
     const hist = this.chatHistory.get(agentId) ?? [];
     hist.push({ who: "Alex", text: message });
     const res = await api.chat(agentId, message);
-    hist.push({ who: res.speaker, text: res.reply });
+    hist.push({ who: res.speaker, text: res.reply, model: res.model });
     this.chatHistory.set(agentId, hist);
     if (agentId === "grok-bot") {
       const lower = message.toLowerCase();
