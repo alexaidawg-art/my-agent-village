@@ -158,7 +158,7 @@ export class Game {
       this.scale = Math.max(1.05, Math.min(2.2, fit * 0.96));
     } else {
       const fit = Math.min(w / (24 * TILE + 16), h / (16 * TILE + 16));
-      this.scale = Math.max(1.4, Math.min(3.1, fit * 0.96));
+      this.scale = Math.max(0.85, Math.min(3.1, fit * 0.96));
     }
   }
 
@@ -347,7 +347,7 @@ export class Game {
     this.hooks.onHint(`${director.agent.name} is running over.`);
   }
 
-  async delegate(text: string): Promise<void> {
+  async delegate(text: string): Promise<{ task: { directorName: string; text: string }; blocked?: { title: string; message: string } }> {
     const created = await api.createTask(text);
     if (created.blocked) this.hooks.onBlocked(created.blocked.title, created.blocked.message);
     this.pendingTask = created.task;
@@ -362,6 +362,7 @@ export class Game {
     }
     const state = await api.state();
     this.hooks.onState(state);
+    return created;
   }
 
   async finishWork(director: Actor): Promise<void> {

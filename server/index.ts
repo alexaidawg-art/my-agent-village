@@ -461,7 +461,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       );
       const reply =
         llm?.text ||
-        `${name}: I heard you. "${message}". ${
+        `I heard you. "${message}". ${
           seeded?.role === "cos"
             ? "I can route that, fetch a director, or open the to-do list."
             : seeded?.aiBrain

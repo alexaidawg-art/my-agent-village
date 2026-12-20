@@ -20,7 +20,7 @@ export interface UiApi {
   toggleMask: () => void;
   callMeeting: () => void;
   endMeeting: () => void;
-  delegate: (text: string) => Promise<void>;
+  delegate: (text: string) => Promise<{ task: { directorName: string; text: string }; blocked?: { title: string; message: string } }>;
   sendChat: (agentId: string, message: string) => Promise<string>;
   summon: () => void;
   hire: (directorId: string, name: string) => Promise<void>;
@@ -40,6 +40,11 @@ export class Hud {
   chatAgent: AgentDef | null = null;
   blockedOpen = false;
   pendingDeliverable: TaskRecord | null = null;
+  sheet: "none" | "todo" | "hall" = "none";
+  hallMinimized = false;
+  hallTarget = "grok-bot";
+  todoLog: { who: string; text: string }[] = [];
+  hallLog: { who: string; text: string; model?: string }[] = [];
 
   constructor(api: UiApi) {
     this.api = api;
@@ -54,8 +59,22 @@ export class Hud {
   }
 
   setView(view: ViewId): void {
+    const enteredHall = view === "town-hall" && this.view !== "town-hall";
     this.view = view;
     this.render();
+    if (view === "town-hall" && (enteredHall || this.sheet !== "hall")) {
+      this.hallMinimized = false;
+      this.openTownHallTalk();
+    } else if (view !== "town-hall" && this.sheet === "hall") {
+      this.sheet = "none";
+      this.hallMinimized = false;
+      if (!this.blockedOpen) this.overlay.innerHTML = "";
+      if (this.pendingDeliverable) {
+        const task = this.pendingDeliverable;
+        this.pendingDeliverable = null;
+        this.showDeliverable(task);
+      }
+    }
   }
 
   setState(state: VillageState): void {
@@ -113,6 +132,8 @@ export class Hud {
     this.overlay.innerHTML = "";
     this.chatAgent = null;
     this.blockedOpen = false;
+    this.sheet = "none";
+    this.hallMinimized = false;
     if (this.pendingDeliverable) {
       const task = this.pendingDeliverable;
       this.pendingDeliverable = null;
@@ -120,35 +141,158 @@ export class Hud {
     }
   }
 
+  focusInput(id: string): void {
+    const input = this.overlay.querySelector<HTMLTextAreaElement | HTMLInputElement>(`#${id}`);
+    input?.focus();
+  }
+
+  bindEnter(id: string, send: () => void): void {
+    this.overlay.querySelector(`#${id}`)?.addEventListener("keydown", (e) => {
+      if ((e as KeyboardEvent).key === "Enter" && !(e as KeyboardEvent).shiftKey) {
+        e.preventDefault();
+        send();
+      }
+    });
+  }
+
   openTodo(): void {
+    this.sheet = "todo";
+    this.hallMinimized = false;
     const tasks = this.state?.tasks ?? [];
     this.overlay.innerHTML = `
-      <div class="panel">
-        <h2>Village To-do</h2>
-        <p>Type a plain-English task. Grok Bot routes it to the matching director.</p>
-        <textarea id="task-input" rows="3" placeholder="Example: Draft a Shopify listing for a pocket translator"></textarea>
-        <div class="row">
-          <button class="primary" id="task-send">Delegate</button>
-          <button id="panel-close">Close</button>
-        </div>
-        <div class="task-list">
-          ${tasks
-            .map(
-              (t) =>
-                `<div class="card"><strong>${escapeHtml(t.directorName)}</strong> · ${escapeHtml(t.status)}<br>${escapeHtml(t.text)}</div>`,
-            )
-            .join("")}
+      <div class="modal-backdrop talk-backdrop">
+        <div class="modal talk-sheet" role="dialog" aria-label="To-do">
+          <h2>To-do</h2>
+          <p>Type a task or message. Grok Bot routes it to the right director.</p>
+          <div class="history" id="todo-log">
+            ${this.todoLog
+              .map((h) => `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${escapeHtml(h.who)}:</strong> ${escapeHtml(h.text)}</div>`)
+              .join("")}
+          </div>
+          <textarea id="task-input" rows="3" placeholder="Example: Draft a Shopify listing for a pocket translator"></textarea>
+          <div class="row talk-actions">
+            <button class="primary enter-btn" id="task-send">Enter</button>
+            <button id="panel-close">Close</button>
+          </div>
+          <div class="task-list">
+            ${tasks
+              .map(
+                (t) =>
+                  `<div class="card"><strong>${escapeHtml(t.directorName)}</strong> · ${escapeHtml(t.status)}<br>${escapeHtml(t.text)}</div>`,
+              )
+              .join("")}
+          </div>
         </div>
       </div>
     `;
-    this.overlay.querySelector("#panel-close")!.addEventListener("click", () => this.closePanels());
-    this.overlay.querySelector("#task-send")!.addEventListener("click", async () => {
+    const send = async () => {
       const input = this.overlay.querySelector<HTMLTextAreaElement>("#task-input")!;
       const text = input.value.trim();
       if (!text) return;
-      await this.api.delegate(text);
-      if (!this.blockedOpen) this.closePanels();
+      input.value = "";
+      this.todoLog.push({ who: "Alex", text });
+      this.openTodo();
+      try {
+        const created = await this.api.delegate(text);
+        if (!created.blocked) {
+          this.todoLog.push({
+            who: "Grok Bot",
+            text: `Routed to ${created.task.directorName}. I'll bring the reply back here.`,
+          });
+        }
+      } catch (err) {
+        this.todoLog.push({ who: "Grok Bot", text: err instanceof Error ? err.message : "Could not send that task." });
+      }
+      if (this.sheet === "todo") this.openTodo();
+    };
+    this.overlay.querySelector("#panel-close")!.addEventListener("click", () => this.closePanels());
+    this.overlay.querySelector("#task-send")!.addEventListener("click", () => void send());
+    this.bindEnter("task-input", () => void send());
+    this.focusInput("task-input");
+  }
+
+  hallRecipients(): { id: string; label: string }[] {
+    return [
+      { id: "grok-bot", label: "Grok Bot" },
+      { id: "everyone", label: "Everyone" },
+      ...DIRECTORS.map((d) => ({ id: d.id, label: d.aiBrain ?? d.name })),
+    ];
+  }
+
+  openTownHallTalk(): void {
+    this.sheet = "hall";
+    if (this.hallMinimized) {
+      this.overlay.innerHTML = `<button class="talk-pill" id="talk-reopen">Talk</button>`;
+      this.overlay.querySelector("#talk-reopen")!.addEventListener("click", () => {
+        this.hallMinimized = false;
+        this.openTownHallTalk();
+      });
+      return;
+    }
+    const target = this.hallRecipients().find((r) => r.id === this.hallTarget) ?? this.hallRecipients()[0];
+    this.overlay.innerHTML = `
+      <div class="talk-sheet hall-sheet" role="dialog" aria-label="Town Hall Talk">
+        <div class="talk-head">
+          <h2>Town Hall Talk</h2>
+          <button id="talk-min">Minimize</button>
+        </div>
+        <div class="row recipient-row">
+          ${this.hallRecipients()
+            .map(
+              (r) =>
+                `<button class="${r.id === target.id ? "primary" : ""}" data-target="${escapeHtml(r.id)}">${escapeHtml(r.label)}</button>`,
+            )
+            .join("")}
+        </div>
+        <div class="history" id="hall-log">
+          ${this.hallLog
+            .map(
+              (h) =>
+                `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${escapeHtml(h.who)}:</strong> ${escapeHtml(h.text)}${
+                  h.model ? `<div class="model-line">Model: ${escapeHtml(h.model)}</div>` : ""
+                }</div>`,
+            )
+            .join("")}
+        </div>
+        <textarea id="hall-input" rows="2" placeholder="Talk to ${escapeHtml(target.label)}…"></textarea>
+        <div class="row talk-actions">
+          <button class="primary enter-btn" id="hall-send">Enter</button>
+          <button id="talk-close">Close</button>
+        </div>
+      </div>
+    `;
+    const send = async () => {
+      const input = this.overlay.querySelector<HTMLTextAreaElement>("#hall-input")!;
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = "";
+      this.hallLog.push({ who: "Alex", text });
+      this.openTownHallTalk();
+      try {
+        const reply = await this.api.sendChat(target.id, text);
+        this.hallLog.push({ who: target.label, text: reply });
+      } catch (err) {
+        this.hallLog.push({ who: target.label, text: err instanceof Error ? err.message : "No reply yet." });
+      }
+      if (this.sheet === "hall" && !this.hallMinimized) this.openTownHallTalk();
+    };
+    this.overlay.querySelector("#talk-min")!.addEventListener("click", () => {
+      this.hallMinimized = true;
+      this.openTownHallTalk();
     });
+    this.overlay.querySelector("#talk-close")!.addEventListener("click", () => {
+      this.hallMinimized = true;
+      this.openTownHallTalk();
+    });
+    this.overlay.querySelector("#hall-send")!.addEventListener("click", () => void send());
+    this.bindEnter("hall-input", () => void send());
+    this.overlay.querySelectorAll<HTMLButtonElement>("[data-target]").forEach((btn) => {
+      btn.onclick = () => {
+        this.hallTarget = btn.dataset.target!;
+        this.openTownHallTalk();
+      };
+    });
+    this.focusInput("hall-input");
   }
 
   openOrg(): void {
@@ -321,6 +465,18 @@ export class Hud {
   showDeliverable(task: TaskRecord): void {
     const d = task.deliverable;
     if (!d) return;
+    if (this.sheet === "todo") {
+      this.todoLog.push({
+        who: task.directorName,
+        text: `${d.summary}${d.model ? ` (${d.model})` : ""}`,
+      });
+      this.openTodo();
+      return;
+    }
+    if (this.sheet === "hall") {
+      this.pendingDeliverable = task;
+      return;
+    }
     if (this.blockedOpen) {
       this.pendingDeliverable = task;
       return;
@@ -348,6 +504,11 @@ export class Hud {
   }
 
   showBlocked(title: string, message: string): void {
+    if (this.sheet === "todo") {
+      this.todoLog.push({ who: "Village", text: `${title}. ${message}` });
+      this.openTodo();
+      return;
+    }
     this.blockedOpen = true;
     this.overlay.innerHTML = `
       <div class="modal-backdrop">

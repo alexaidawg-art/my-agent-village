@@ -2,7 +2,7 @@ import "./style.css";
 import { Game, type ViewId } from "./game/Game";
 import { Hud } from "./ui";
 import { api } from "./api";
-import { DIRECTORS, type AgentDef } from "./shared/org";
+import { DIRECTORS, GROK_BOT, type AgentDef } from "./shared/org";
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
 
@@ -15,6 +15,7 @@ hud = new Hud({
     if (view === "town") game.endMeeting();
     else game.setView(view);
     hud.setView(view);
+    if (view === "town-hall") hud.openTownHallTalk();
   },
   toggleMask: () => {
     game.mask = !game.mask;
@@ -23,40 +24,27 @@ hud = new Hud({
     meetingChat = true;
     game.startMeeting();
     hud.setView("town-hall");
-    hud.openChat(
-      { id: "everyone", slug: "town-hall", name: "Everyone", shortLabel: "Everyone", title: "Town Hall meeting", role: "director", buildingId: "town-hall", directorId: null, personality: "", palette: DIRECTORS[0].palette, accessory: "none" },
-      [],
-      true,
-    );
+    hud.openTownHallTalk();
   },
   endMeeting: () => {
     meetingChat = false;
     game.endMeeting();
     hud.setView("town");
   },
-  delegate: async (text: string) => {
-    await game.delegate(text);
-  },
+  delegate: async (text: string) => game.delegate(text),
   sendChat: async (agentId: string, message: string) => {
     if (agentId === "everyone") {
       const replies: string[] = [];
+      const grokReply = await game.sendChat(GROK_BOT.id, message);
+      replies.push(`${GROK_BOT.name}: ${grokReply}`);
       for (const d of DIRECTORS) {
         const reply = await game.sendChat(d.id, message);
         replies.push(`${d.name}: ${reply}`);
       }
-      const history = replies.map((text) => ({ who: "Director", text }));
-      hud.openChat(
-        { id: "everyone", slug: "town-hall", name: "Everyone", shortLabel: "Everyone", title: "Town Hall meeting", role: "director", buildingId: "town-hall", directorId: null, personality: "", palette: DIRECTORS[0].palette, accessory: "none" },
-        [{ who: "Alex", text: message }, ...history],
-        true,
-      );
+      api.state().then((state) => hud.setState(state)).catch(() => undefined);
       return replies.join("\n");
     }
     const reply = await game.sendChat(agentId, message);
-    const agent =
-      game.actors.find((a) => a.id === agentId)?.agent ??
-      DIRECTORS.find((d) => d.id === agentId)!;
-    hud.openChat(agent, game.chatHistory.get(agentId) ?? [], meetingChat);
     api.state().then((state) => hud.setState(state)).catch(() => undefined);
     return reply;
   },
@@ -108,7 +96,10 @@ game = new Game(canvas, {
   onDeliverable: (task) => hud.showDeliverable(task),
   onBlocked: (title, message) => hud.showBlocked(title, message),
   onState: (state) => hud.setState(state),
-  onView: (view) => hud.setView(view),
+  onView: (view) => {
+    hud.setView(view);
+    if (view === "town-hall") hud.openTownHallTalk();
+  },
 });
 
 hud.setHint("WASD / arrows to walk · Shift to run · click to path · T to talk · double-tap M for Grok Bot");
