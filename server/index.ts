@@ -294,7 +294,10 @@ async function makeDeliverable(task: string, slug: string, directorName: string,
 }
 
 function json(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "Content-Type": "application/json" });
+  res.writeHead(status, {
+    "Content-Type": "application/json",
+    "Cache-Control": "private, no-store",
+  });
   res.end(JSON.stringify(body));
 }
 
@@ -360,11 +363,13 @@ async function agentList() {
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
   if (!url.pathname.startsWith("/api/")) return false;
+  if (!(await requireViewer(req, res))) return true;
   const rt = await loadRuntime();
   const requestKey = headerOpenRouterKey(req);
 
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
+      if (!(await requireViewer(req, res))) return true;
       const llm = currentLlmStatus(requestKey);
       json(res, 200, {
         agents: await agentList(),
@@ -388,6 +393,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     if (req.method === "POST" && url.pathname === "/api/route") {
+      if (!(await requireViewer(req, res))) return true;
       const body = await readBody(req);
       json(res, 200, routeTask(String(body.text || "")));
       return true;
@@ -519,6 +525,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     if (req.method === "POST" && url.pathname === "/api/guard") {
+      if (!(await requireViewer(req, res))) return true;
       const body = await readBody(req);
       const decision = evaluateGuardrail({
         action: body.action as GuardedAction,
