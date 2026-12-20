@@ -2,7 +2,7 @@ import { DIRECTORS, GROK_BOT, ALEX, STARTER_WORKERS, type AgentDef } from "./sha
 import type { BuildingId } from "./shared/map";
 import type { ViewId } from "./game/Game";
 import { portraitDataUrl } from "./game/sprites";
-import type { ApprovalRecord, TaskRecord, VillageState } from "./api";
+import { api as villageApi, clearBrowserOpenRouterKey, readBrowserOpenRouterKey, saveBrowserOpenRouterKey, type ApprovalRecord, type TaskRecord, type VillageState } from "./api";
 
 const TABS: { id: ViewId; label: string }[] = [
   { id: "town", label: "Town" },
@@ -81,8 +81,11 @@ export class Hud {
     this.state = state;
     const pill = this.root.querySelector(".llm-pill");
     if (pill) {
-      pill.textContent = state.llm.badge || (state.llm.enabled ? "OpenRouter Live" : "Local mode · $0");
-      pill.classList.toggle("live", state.llm.provider === "openrouter" && !state.llm.fallback);
+      const browserKey = Boolean(readBrowserOpenRouterKey());
+      pill.textContent = browserKey ? "OpenRouter Live" : state.llm.badge || (state.llm.enabled ? "OpenRouter Live" : "Local mode · $0");
+      pill.classList.toggle("live", browserKey || (state.llm.provider === "openrouter" && !state.llm.fallback));
+      (pill as HTMLElement).onclick = () => this.openSettings();
+      (pill as HTMLElement).style.cursor = "pointer";
     }
   }
 
@@ -90,12 +93,13 @@ export class Hud {
     this.root.innerHTML = `
       <div class="hud-top">
         <div class="brand">MY AGENT VILLAGE</div>
-        <span class="llm-pill">Local mode · $0</span>
+        <button class="llm-pill" type="button">Local mode · $0</button>
       </div>
       <div class="hud-tabs">
         ${TABS.map((t) => `<button class="tab ${this.view === t.id ? "active" : ""}" data-view="${t.id}">${t.label}</button>`).join("")}
       </div>
       <div class="hud-actions">
+        <button data-act="settings">API Key</button>
         <button data-act="todo">To-do</button>
         <button data-act="meeting">${this.meeting ? "End meeting" : "Call meeting"}</button>
         <button data-act="hire">Hire / Org</button>
@@ -126,6 +130,68 @@ export class Hud {
     };
     this.root.querySelector<HTMLButtonElement>("[data-act=approvals]")!.onclick = () => this.openApprovals();
     this.root.querySelector<HTMLButtonElement>("[data-act=summon]")!.onclick = () => this.api.summon();
+    this.root.querySelector<HTMLButtonElement>("[data-act=settings]")!.onclick = () => this.openSettings();
+    this.root.querySelector<HTMLButtonElement>(".llm-pill")!.onclick = () => this.openSettings();
+    if (this.state) this.setState(this.state);
+    else if (readBrowserOpenRouterKey()) {
+      const pill = this.root.querySelector(".llm-pill");
+      if (pill) {
+        pill.textContent = "OpenRouter Live";
+        pill.classList.add("live");
+      }
+    }
+  }
+
+  openSettings(): void {
+    this.sheet = "none";
+    const saved = Boolean(readBrowserOpenRouterKey());
+    this.overlay.innerHTML = `
+      <div class="modal-backdrop talk-backdrop">
+        <div class="modal talk-sheet" role="dialog" aria-label="API Key">
+          <h2>Settings / API Key</h2>
+          <label for="openrouter-key">OpenRouter API Key</label>
+          <input id="openrouter-key" type="password" autocomplete="off" placeholder="${saved ? "Key saved in this browser" : "sk-or-v1-..."}" />
+          <p class="settings-note">Saved only in this browser — never committed to GitHub or logged on the server.</p>
+          <p class="model-line" id="settings-status">${saved ? "A key is saved in this browser." : "No browser key saved. The village stays in local mode unless the server already has a key."}</p>
+          <div class="row talk-actions">
+            <button class="primary" id="key-save">Save Key</button>
+            <button id="key-test">Test Connection</button>
+            <button id="key-clear">Clear Key</button>
+            <button id="panel-close">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+    const status = this.overlay.querySelector("#settings-status")!;
+    this.overlay.querySelector("#panel-close")!.addEventListener("click", () => this.closePanels());
+    this.overlay.querySelector("#key-save")!.addEventListener("click", () => {
+      const input = this.overlay.querySelector<HTMLInputElement>("#openrouter-key")!;
+      const key = input.value.trim();
+      if (!key) {
+        status.textContent = "Paste an OpenRouter key first.";
+        return;
+      }
+      saveBrowserOpenRouterKey(key);
+      input.value = "";
+      status.textContent = "Key saved in this browser.";
+      this.render();
+    });
+    this.overlay.querySelector("#key-clear")!.addEventListener("click", () => {
+      clearBrowserOpenRouterKey();
+      status.textContent = "Browser key cleared.";
+      this.render();
+    });
+    this.overlay.querySelector("#key-test")!.addEventListener("click", async () => {
+      status.textContent = "Testing OpenRouter…";
+      try {
+        const result = await villageApi.testOpenRouter();
+        status.textContent = result.message;
+        if (result.ok) this.render();
+      } catch {
+        status.textContent = "Could not test the key.";
+      }
+    });
+    this.overlay.querySelector<HTMLInputElement>("#openrouter-key")!.focus();
   }
 
   closePanels(): void {

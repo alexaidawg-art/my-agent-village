@@ -48,10 +48,35 @@ export interface VillageState {
   };
 }
 
+export const OPENROUTER_STORAGE_KEY = "my-agent-village.openrouter";
+
+export function readBrowserOpenRouterKey(): string {
+  try {
+    return localStorage.getItem(OPENROUTER_STORAGE_KEY)?.trim() ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function saveBrowserOpenRouterKey(key: string): void {
+  localStorage.setItem(OPENROUTER_STORAGE_KEY, key.trim());
+}
+
+export function clearBrowserOpenRouterKey(): void {
+  localStorage.removeItem(OPENROUTER_STORAGE_KEY);
+}
+
+function requestHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  const key = readBrowserOpenRouterKey();
+  if (key) headers["X-OpenRouter-Api-Key"] = key;
+  return headers;
+}
+
 async function json<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: { ...requestHeaders(), ...(init?.headers ?? {}) },
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
@@ -101,5 +126,10 @@ export const api = {
     json<{ title: string; message: string; allowed: boolean }>("/api/guard", {
       method: "POST",
       body: JSON.stringify({ action, detail }),
+    }),
+  testOpenRouter: () =>
+    json<{ ok: boolean; message: string }>("/api/openrouter/test", {
+      method: "POST",
+      body: JSON.stringify({}),
     }),
 };

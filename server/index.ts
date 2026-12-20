@@ -20,6 +20,8 @@ import {
   localStatus,
   openRouterKeyPresent,
   openRouterStatus,
+  redactSecrets,
+  testOpenRouterKey,
   type LlmStatus,
 } from "../src/shared/openrouter";
 
@@ -50,8 +52,14 @@ interface Deliverable {
 
 let lastOpenRouterFallback = false;
 
-function currentLlmStatus(): LlmStatus {
-  if (openRouterKeyPresent()) return openRouterStatus(process.env, lastOpenRouterFallback);
+function headerOpenRouterKey(req: http.IncomingMessage): string {
+  const raw = req.headers["x-openrouter-api-key"];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function currentLlmStatus(headerKey = ""): LlmStatus {
+  if (openRouterKeyPresent(process.env, headerKey)) return openRouterStatus(process.env, lastOpenRouterFallback, headerKey);
   const legacy = llmConfig();
   if (legacy.enabled) {
     return {
@@ -177,9 +185,10 @@ async function llmComplete(
   system: string,
   user: string,
   slug: string,
+  apiKey = "",
 ): Promise<{ text: string; model: string; provider: string } | null> {
-  if (openRouterKeyPresent()) {
-    const result = await completeOpenRouter({ slug, system, user });
+  if (openRouterKeyPresent(process.env, apiKey)) {
+    const result = await completeOpenRouter({ slug, system, user, apiKey });
     if (result) {
       lastOpenRouterFallback = false;
       return { text: result.text, model: result.model, provider: "openrouter" };
@@ -262,12 +271,13 @@ async function localDeliverable(task: string, slug: string, directorName: string
   };
 }
 
-async function makeDeliverable(task: string, slug: string, directorName: string): Promise<Deliverable> {
+async function makeDeliverable(task: string, slug: string, directorName: string, apiKey = ""): Promise<Deliverable> {
   const files = await readAgent(slug);
   const llm = await llmComplete(
     `${files.persona}\n\nYou write concise village deliverables for Alex. Never claim an email was sent, money was spent, or anything was published live. Return plain text with a title, summary, 3 sections, and 3 takeaways.`,
     `Task: ${task}\nMemory:\n${files.memory}`,
     slug,
+    apiKey,
   );
   const local = await localDeliverable(task, slug, directorName);
   if (!llm) return local;
@@ -351,10 +361,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
   if (!url.pathname.startsWith("/api/")) return false;
   const rt = await loadRuntime();
+  const requestKey = headerOpenRouterKey(req);
 
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
-      const llm = currentLlmStatus();
+      const llm = currentLlmStatus(requestKey);
       json(res, 200, {
         agents: await agentList(),
         tasks: rt.tasks,
@@ -362,6 +373,17 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         hired: rt.hired,
         llm,
       });
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/openrouter/test") {
+      if (!(await requireViewer(req, res))) return true;
+      if (!allowLlmCall(req)) {
+        json(res, 429, { ok: false, message: "Too many village requests. Wait a minute and try again." });
+        return true;
+      }
+      const result = await testOpenRouterKey({ apiKey: requestKey });
+      json(res, 200, { ok: result.ok, message: redactSecrets(result.message, requestKey) });
       return true;
     }
 
@@ -427,7 +449,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         json(res, 404, { error: "Task not found" });
         return true;
       }
-      task.deliverable = await makeDeliverable(task.text, task.slug, task.directorName);
+      task.deliverable = await makeDeliverable(task.text, task.slug, task.directorName, requestKey);
       task.status = "review";
       await appendMemory(task.slug, `Completed "${task.text}". Takeaways: ${task.deliverable.takeaways.join(" | ")}`);
       await saveRuntime(rt);
@@ -458,6 +480,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
         message,
         slug === "alex" ? "grok-bot" : slug,
+        requestKey,
       );
       const reply =
         llm?.text ||
@@ -568,7 +591,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     json(res, 404, { error: "Not found" });
     return true;
   } catch (err) {
-    json(res, 500, { error: err instanceof Error ? err.message : "Server error" });
+    const message = err instanceof Error ? err.message : "Server error";
+    json(res, 500, { error: redactSecrets(message, requestKey) });
     return true;
   }
 }

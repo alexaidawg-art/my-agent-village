@@ -41,8 +41,20 @@ export interface LlmStatus {
 
 type EnvMap = Record<string, string | undefined>;
 
-export function openRouterKeyPresent(env: EnvMap = process.env): boolean {
-  return Boolean(env.OPENROUTER_API_KEY && env.OPENROUTER_API_KEY.trim());
+export function resolveOpenRouterKey(headerKey?: string | null, env: EnvMap = process.env): string {
+  const fromHeader = headerKey?.trim() ?? "";
+  if (fromHeader) return fromHeader;
+  return env.OPENROUTER_API_KEY?.trim() ?? "";
+}
+
+export function openRouterKeyPresent(env: EnvMap = process.env, headerKey?: string | null): boolean {
+  return Boolean(resolveOpenRouterKey(headerKey, env));
+}
+
+export function redactSecrets(text: string, key?: string): string {
+  let out = text;
+  if (key) out = out.split(key).join("[redacted]");
+  return out.replace(/sk-or-v1-[A-Za-z0-9_-]+/g, "[redacted]");
 }
 
 export function modelForAgent(slug: string, env: EnvMap = process.env): string {
@@ -77,8 +89,10 @@ export function localStatus(fallback = false): LlmStatus {
   };
 }
 
-export function openRouterStatus(env: EnvMap = process.env, fallback = false): LlmStatus {
-  if (!openRouterKeyPresent(env) || fallback) return localStatus(fallback && openRouterKeyPresent(env));
+export function openRouterStatus(env: EnvMap = process.env, fallback = false, headerKey?: string | null): LlmStatus {
+  if (!openRouterKeyPresent(env, headerKey) || fallback) {
+    return localStatus(fallback && openRouterKeyPresent(env, headerKey));
+  }
   return {
     enabled: true,
     provider: "openrouter",
@@ -93,10 +107,11 @@ export async function completeOpenRouter(options: {
   system: string;
   user: string;
   env?: EnvMap;
+  apiKey?: string | null;
   fetchImpl?: typeof fetch;
 }): Promise<{ text: string; model: string } | null> {
   const env = options.env ?? process.env;
-  const key = env.OPENROUTER_API_KEY?.trim();
+  const key = resolveOpenRouterKey(options.apiKey, env);
   if (!key) return null;
   const model = modelForAgent(options.slug, env);
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -114,8 +129,28 @@ export async function completeOpenRouter(options: {
     if (!res.ok) return null;
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const text = data.choices?.[0]?.message?.content?.trim();
-    return text ? { text, model } : null;
+    return text ? { text: redactSecrets(text, key), model } : null;
   } catch {
     return null;
+  }
+}
+
+export async function testOpenRouterKey(options: {
+  apiKey?: string | null;
+  env?: EnvMap;
+  fetchImpl?: typeof fetch;
+}): Promise<{ ok: boolean; message: string }> {
+  const key = resolveOpenRouterKey(options.apiKey, options.env ?? process.env);
+  if (!key) return { ok: false, message: "No OpenRouter key is set." };
+  const fetchImpl = options.fetchImpl ?? fetch;
+  try {
+    const res = await fetchImpl("https://openrouter.ai/api/v1/auth/key", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${key}` },
+    });
+    if (!res.ok) return { ok: false, message: "OpenRouter rejected this key." };
+    return { ok: true, message: "OpenRouter connection works." };
+  } catch {
+    return { ok: false, message: "Could not reach OpenRouter." };
   }
 }
