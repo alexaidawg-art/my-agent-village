@@ -3,6 +3,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
+import { sql } from "./db";
 import { DIRECTORS, ALL_SEEDED_AGENTS } from "../src/shared/org";
 import { routeTask } from "../src/shared/routing";
 import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
@@ -84,36 +85,54 @@ function ensureDirs(): void {
   fs.mkdirSync(AGENTS_DIR, { recursive: true });
 }
 
-function loadRuntime(): Runtime {
+async function loadRuntime(): Promise<Runtime> {
   ensureDirs();
-  if (!fs.existsSync(RUNTIME)) {
-    const empty: Runtime = { tasks: [], approvals: [], hired: [] };
-    fs.writeFileSync(RUNTIME, JSON.stringify(empty, null, 2));
-    return empty;
+  const rows = await sql<{ payload: Runtime }>("select payload from village_state where id = $1", ["main"]);
+  if (rows[0]?.payload) return rows[0].payload;
+  if (fs.existsSync(RUNTIME)) return JSON.parse(fs.readFileSync(RUNTIME, "utf8")) as Runtime;
+  return { tasks: [], approvals: [], hired: [] };
+}
+
+async function saveRuntime(rt: Runtime): Promise<void> {
+  await sql(
+    `insert into village_state (id, payload, updated_at)
+     values ($1, $2::jsonb, now())
+     on conflict (id) do update set payload = excluded.payload, updated_at = now()`,
+    ["main", JSON.stringify(rt)],
+  );
+  if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
+    fs.writeFileSync(RUNTIME, JSON.stringify(rt, null, 2));
   }
-  return JSON.parse(fs.readFileSync(RUNTIME, "utf8")) as Runtime;
 }
 
-function saveRuntime(rt: Runtime): void {
-  fs.writeFileSync(RUNTIME, JSON.stringify(rt, null, 2));
-}
-
-function readAgent(slug: string): { persona: string; memory: string } {
+async function readAgent(slug: string): Promise<{ persona: string; memory: string }> {
   const dir = path.join(AGENTS_DIR, slug);
   const personaPath = path.join(dir, "persona.md");
   const memoryPath = path.join(dir, "memory.md");
+  const persona = fs.existsSync(personaPath) ? fs.readFileSync(personaPath, "utf8") : "";
+  const rows = await sql<{ body: string }>("select body from agent_memory where slug = $1", [slug]);
+  const fileMemory = fs.existsSync(memoryPath) ? fs.readFileSync(memoryPath, "utf8") : "";
   return {
-    persona: fs.existsSync(personaPath) ? fs.readFileSync(personaPath, "utf8") : "",
-    memory: fs.existsSync(memoryPath) ? fs.readFileSync(memoryPath, "utf8") : "",
+    persona,
+    memory: rows[0]?.body ?? fileMemory,
   };
 }
 
-function appendMemory(slug: string, note: string): void {
-  const dir = path.join(AGENTS_DIR, slug);
-  fs.mkdirSync(dir, { recursive: true });
-  const memoryPath = path.join(dir, "memory.md");
+async function appendMemory(slug: string, note: string): Promise<void> {
+  const current = await readAgent(slug);
   const stamp = new Date().toISOString();
-  fs.appendFileSync(memoryPath, `\n- ${stamp}: ${note}\n`);
+  const body = `${current.memory}\n- ${stamp}: ${note}\n`;
+  await sql(
+    `insert into agent_memory (slug, body, updated_at)
+     values ($1, $2, now())
+     on conflict (slug) do update set body = excluded.body, updated_at = now()`,
+    [slug, body],
+  );
+  if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
+    const dir = path.join(AGENTS_DIR, slug);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, "memory.md"), body);
+  }
 }
 
 function llmConfig(): { enabled: boolean; provider: string; base?: string; key?: string; model?: string } {
@@ -189,9 +208,9 @@ async function llmComplete(
   }
 }
 
-function localDeliverable(task: string, slug: string, directorName: string): Deliverable {
+async function localDeliverable(task: string, slug: string, directorName: string): Promise<Deliverable> {
   const director = DIRECTORS.find((d) => d.slug === slug)!;
-  const files = readAgent(slug);
+  const files = await readAgent(slug);
   const risk = detectRiskyIntent(task);
   const draftEmail =
     risk === "email_send" || /\bemail\b/i.test(task)
@@ -237,13 +256,13 @@ function localDeliverable(task: string, slug: string, directorName: string): Del
 }
 
 async function makeDeliverable(task: string, slug: string, directorName: string): Promise<Deliverable> {
-  const files = readAgent(slug);
+  const files = await readAgent(slug);
   const llm = await llmComplete(
     `${files.persona}\n\nYou write concise village deliverables for Alex. Never claim an email was sent, money was spent, or anything was published live. Return plain text with a title, summary, 3 sections, and 3 takeaways.`,
     `Task: ${task}\nMemory:\n${files.memory}`,
     slug,
   );
-  const local = localDeliverable(task, slug, directorName);
+  const local = await localDeliverable(task, slug, directorName);
   if (!llm) return local;
   return {
     ...local,
@@ -269,23 +288,26 @@ async function readBody(req: http.IncomingMessage): Promise<any> {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
-function agentList() {
-  return ALL_SEEDED_AGENTS.filter((a) => a.role === "director" || a.role === "cos").map((a) => {
-    const files = readAgent(a.slug);
-    return { slug: a.slug, name: a.name, persona: files.persona, memory: files.memory };
-  });
+async function agentList() {
+  const agents = ALL_SEEDED_AGENTS.filter((a) => a.role === "director" || a.role === "cos");
+  return Promise.all(
+    agents.map(async (a) => {
+      const files = await readAgent(a.slug);
+      return { slug: a.slug, name: a.name, persona: files.persona, memory: files.memory };
+    }),
+  );
 }
 
 async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
   if (!url.pathname.startsWith("/api/")) return false;
-  const rt = loadRuntime();
+  const rt = await loadRuntime();
 
   try {
     if (req.method === "GET" && url.pathname === "/api/state") {
       const llm = currentLlmStatus();
       json(res, 200, {
-        agents: agentList(),
+        agents: await agentList(),
         tasks: rt.tasks,
         approvals: rt.approvals,
         hired: rt.hired,
@@ -334,7 +356,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         }
         task.status = "blocked";
       }
-      saveRuntime(rt);
+      await saveRuntime(rt);
       json(res, 200, { task, blocked, route: routed });
       return true;
     }
@@ -348,8 +370,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       }
       task.deliverable = await makeDeliverable(task.text, task.slug, task.directorName);
       task.status = "review";
-      appendMemory(task.slug, `Completed "${task.text}". Takeaways: ${task.deliverable.takeaways.join(" | ")}`);
-      saveRuntime(rt);
+      await appendMemory(task.slug, `Completed "${task.text}". Takeaways: ${task.deliverable.takeaways.join(" | ")}`);
+      await saveRuntime(rt);
       json(res, 200, task);
       return true;
     }
@@ -362,7 +384,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       const hired = rt.hired.find((h) => h.id === agentId);
       const name = seeded?.name || hired?.name || "Villager";
       const slug = seeded?.slug || hired?.slug || "grok-bot";
-      const files = readAgent(slug === "alex" ? "grok-bot" : slug);
+      const files = await readAgent(slug === "alex" ? "grok-bot" : slug);
       const llm = await llmComplete(
         `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
         message,
@@ -389,7 +411,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     const mem = url.pathname.match(/^\/api\/agents\/([^/]+)\/memory$/);
     if (req.method === "POST" && mem) {
       const body = await readBody(req);
-      appendMemory(mem[1], String(body.note || ""));
+      await appendMemory(mem[1], String(body.note || ""));
       json(res, 200, { ok: true });
       return true;
     }
@@ -417,7 +439,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         createdAt: new Date().toISOString(),
       };
       rt.approvals.unshift(approval);
-      saveRuntime(rt);
+      await saveRuntime(rt);
       json(res, 200, { approval, decision });
       return true;
     }
@@ -431,7 +453,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         return true;
       }
       item.status = body.approve ? "approved" : "denied";
-      saveRuntime(rt);
+      await saveRuntime(rt);
       json(res, 200, item);
       return true;
     }
@@ -455,8 +477,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         slug: director.slug,
       };
       rt.hired.push(worker);
-      appendMemory(director.slug, `Hired yellow-vest worker ${worker.name}.`);
-      saveRuntime(rt);
+      await appendMemory(director.slug, `Hired yellow-vest worker ${worker.name}.`);
+      await saveRuntime(rt);
       json(res, 200, { worker });
       return true;
     }
