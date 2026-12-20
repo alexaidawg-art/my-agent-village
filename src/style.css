@@ -1,0 +1,284 @@
+:root {
+  --charcoal: #16181f;
+  --panel: #1e222c;
+  --gold: #e0b15a;
+  --amber: #f0c14a;
+  --ink: #f4efe4;
+  --muted: #b7b1a4;
+  --danger: #d4544a;
+  --ok: #39d98a;
+  --line: #3a3f4d;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  height: 100%;
+  background: var(--charcoal);
+  color: var(--ink);
+  font-family: Nunito, system-ui, sans-serif;
+}
+
+#app {
+  display: grid;
+  grid-template-rows: auto 1fr;
+}
+
+#hud {
+  background: linear-gradient(#222632, #1a1d26);
+  border-bottom: 2px solid var(--gold);
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 5;
+}
+
+.hud-top,
+.hud-tabs,
+.hud-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.brand {
+  font-family: "Press Start 2P", monospace;
+  font-size: 11px;
+  color: var(--gold);
+  margin-right: 10px;
+}
+
+.llm-pill {
+  font-size: 12px;
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+
+button,
+.tab {
+  font-family: Nunito, sans-serif;
+  font-weight: 800;
+  border: 1px solid #4a4334;
+  background: #2a2f3b;
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+
+button:hover,
+.tab:hover {
+  border-color: var(--gold);
+}
+
+.tab.active,
+button.primary {
+  background: #3a3120;
+  color: var(--amber);
+  border-color: var(--gold);
+}
+
+#stage {
+  position: relative;
+  min-height: 0;
+}
+
+#game {
+  width: 100%;
+  height: 100%;
+  display: block;
+  image-rendering: pixelated;
+  background: #24301f;
+  touch-action: none;
+}
+
+#hint {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  background: rgba(16, 18, 24, 0.78);
+  border: 1px solid var(--gold);
+  color: var(--ink);
+  padding: 6px 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  max-width: min(640px, calc(100% - 24px));
+}
+
+#overlay {
+  pointer-events: none;
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+}
+
+.panel,
+.modal,
+.chat,
+.toast {
+  pointer-events: auto;
+}
+
+.panel {
+  position: absolute;
+  top: 132px;
+  right: 12px;
+  width: min(380px, calc(100% - 24px));
+  max-height: calc(100% - 120px);
+  overflow: auto;
+  background: var(--panel);
+  border: 2px solid var(--gold);
+  border-radius: 12px;
+  padding: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+}
+
+.panel h2,
+.modal h2,
+.chat h2 {
+  margin: 0 0 8px;
+  font-size: 16px;
+  color: var(--gold);
+}
+
+.panel textarea,
+.chat textarea,
+.panel input,
+.modal input {
+  width: 100%;
+  background: #12141b;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  font: inherit;
+}
+
+.task-list,
+.org-list,
+.approval-list,
+.history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.card {
+  background: #151821;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+}
+
+.card strong {
+  color: var(--amber);
+}
+
+.chat {
+  position: absolute;
+  left: 12px;
+  bottom: 52px;
+  width: min(420px, calc(100% - 24px));
+  background: var(--panel);
+  border: 2px solid var(--gold);
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.chat-head {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.chat-head img {
+  width: 48px;
+  height: 60px;
+  image-rendering: pixelated;
+  background: #111;
+  border: 1px solid var(--gold);
+}
+
+.history {
+  max-height: 180px;
+  overflow: auto;
+}
+
+.bubble {
+  background: #12141b;
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 14px;
+}
+
+.bubble.me {
+  border-left: 3px solid var(--gold);
+}
+
+.modal-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(8, 10, 14, 0.62);
+  display: grid;
+  place-items: center;
+  pointer-events: auto;
+}
+
+.modal {
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100% - 40px);
+  overflow: auto;
+  background: #1b1f2a;
+  border: 2px solid var(--gold);
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.modal.blocked {
+  border-color: var(--danger);
+}
+
+.modal.blocked h2 {
+  color: #ffb4ae;
+}
+
+.deliverable h3 {
+  color: var(--amber);
+  margin-bottom: 4px;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+@media print {
+  #hud,
+  #stage,
+  #hint,
+  .chat,
+  .panel {
+    display: none !important;
+  }
+  .modal-backdrop {
+    position: static;
+    background: white;
+  }
+  .modal {
+    border: none;
+    color: black;
+    width: 100%;
+  }
+}

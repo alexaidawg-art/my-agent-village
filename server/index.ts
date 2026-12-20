@@ -1,0 +1,459 @@
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer as createViteServer } from "vite";
+import { DIRECTORS, ALL_SEEDED_AGENTS } from "../src/shared/org";
+import { routeTask } from "../src/shared/routing";
+import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
+
+function approvalAction(action: GuardedAction): ApprovalRecord["action"] | null {
+  if (action === "spend" || action === "publish" || action === "email_send" || action === "hire") return action;
+  return null;
+}
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, "..");
+const AGENTS_DIR = path.join(ROOT, "agents");
+const DATA_DIR = path.join(ROOT, "data");
+const RUNTIME = path.join(DATA_DIR, "runtime.json");
+const PORT = Number(process.env.PORT || 5173);
+const isProd = process.env.NODE_ENV === "production";
+
+interface Deliverable {
+  title: string;
+  summary: string;
+  sections: { heading: string; body: string }[];
+  takeaways: string[];
+  draftEmail?: string;
+  needsApproval?: GuardedAction | null;
+}
+
+interface TaskRecord {
+  id: string;
+  text: string;
+  slug: string;
+  directorName: string;
+  status: "queued" | "working" | "review" | "blocked";
+  deliverable?: Deliverable;
+  createdAt: string;
+}
+
+interface ApprovalRecord {
+  id: string;
+  action: "spend" | "publish" | "email_send" | "hire";
+  detail: string;
+  status: "pending" | "approved" | "denied";
+  createdAt: string;
+}
+
+interface Runtime {
+  tasks: TaskRecord[];
+  approvals: ApprovalRecord[];
+  hired: { id: string; name: string; directorId: string; slug: string }[];
+}
+
+function ensureDirs(): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.mkdirSync(AGENTS_DIR, { recursive: true });
+}
+
+function loadRuntime(): Runtime {
+  ensureDirs();
+  if (!fs.existsSync(RUNTIME)) {
+    const empty: Runtime = { tasks: [], approvals: [], hired: [] };
+    fs.writeFileSync(RUNTIME, JSON.stringify(empty, null, 2));
+    return empty;
+  }
+  return JSON.parse(fs.readFileSync(RUNTIME, "utf8")) as Runtime;
+}
+
+function saveRuntime(rt: Runtime): void {
+  fs.writeFileSync(RUNTIME, JSON.stringify(rt, null, 2));
+}
+
+function readAgent(slug: string): { persona: string; memory: string } {
+  const dir = path.join(AGENTS_DIR, slug);
+  const personaPath = path.join(dir, "persona.md");
+  const memoryPath = path.join(dir, "memory.md");
+  return {
+    persona: fs.existsSync(personaPath) ? fs.readFileSync(personaPath, "utf8") : "",
+    memory: fs.existsSync(memoryPath) ? fs.readFileSync(memoryPath, "utf8") : "",
+  };
+}
+
+function appendMemory(slug: string, note: string): void {
+  const dir = path.join(AGENTS_DIR, slug);
+  fs.mkdirSync(dir, { recursive: true });
+  const memoryPath = path.join(dir, "memory.md");
+  const stamp = new Date().toISOString();
+  fs.appendFileSync(memoryPath, `\n- ${stamp}: ${note}\n`);
+}
+
+function llmConfig(): { enabled: boolean; provider: string; base?: string; key?: string; model?: string } {
+  if (process.env.OPENAI_API_KEY && process.env.OPENAI_BASE_URL) {
+    return {
+      enabled: true,
+      provider: "openai-compatible",
+      base: process.env.OPENAI_BASE_URL.replace(/\/$/, ""),
+      key: process.env.OPENAI_API_KEY,
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+    };
+  }
+  if (process.env.OPENAI_API_KEY) {
+    return {
+      enabled: true,
+      provider: "openai",
+      base: "https://api.openai.com/v1",
+      key: process.env.OPENAI_API_KEY,
+      model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+    };
+  }
+  if (process.env.OLLAMA_HOST) {
+    return {
+      enabled: true,
+      provider: "ollama",
+      base: `${process.env.OLLAMA_HOST.replace(/\/$/, "")}/v1`,
+      key: process.env.OLLAMA_API_KEY || "ollama",
+      model: process.env.OLLAMA_MODEL || "llama3.2",
+    };
+  }
+  return { enabled: false, provider: "local" };
+}
+
+async function llmComplete(system: string, user: string): Promise<string | null> {
+  const cfg = llmConfig();
+  if (!cfg.enabled || !cfg.base) return null;
+  try {
+    const res = await fetch(`${cfg.base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${cfg.key}`,
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        messages: [
+          { role: "system", content: system },
+          { role: "user", content: user },
+        ],
+        temperature: 0.4,
+      }),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+    return data.choices?.[0]?.message?.content ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function localDeliverable(task: string, slug: string, directorName: string): Deliverable {
+  const director = DIRECTORS.find((d) => d.slug === slug)!;
+  const files = readAgent(slug);
+  const risk = detectRiskyIntent(task);
+  const draftEmail =
+    risk === "email_send" || /\bemail\b/i.test(task)
+      ? `Subject: Draft for Alex's review\n\nHi,\n\n${task}\n\n— ${directorName}\n\n[DRAFT ONLY — not sent]`
+      : undefined;
+
+  return {
+    title: `${director.title.replace("Director, ", "")} deliverable`,
+    summary: `${directorName} completed a local-mode brief for: "${task}". Finished work is routed back to Alex for review.`,
+    sections: [
+      {
+        heading: "Assignment",
+        body: task,
+      },
+      {
+        heading: "Director notes",
+        body: `${director.personality} Persona file loaded (${files.persona.split("\n")[0] || slug}).`,
+      },
+      {
+        heading: "Recommended next step",
+        body:
+          risk === "publish"
+            ? "This looks like a live publish. The village drafted the work and stopped for Alex's approval."
+            : risk === "spend"
+              ? "This looks like a spend. No money or credits move until Alex approves."
+              : "Review the card, then tell Atlas if you want a revision.",
+      },
+    ],
+    takeaways: [
+      `${directorName} owns ${director.slug}.`,
+      "Work stayed inside the village until Alex reviews it.",
+      risk ? `Guardrail triggered: ${risk}.` : "No spend, send, or live publish was executed.",
+    ],
+    draftEmail,
+    needsApproval: risk,
+  };
+}
+
+async function makeDeliverable(task: string, slug: string, directorName: string): Promise<Deliverable> {
+  const files = readAgent(slug);
+  const llm = await llmComplete(
+    `${files.persona}\n\nYou write concise village deliverables for Alex. Never claim an email was sent, money was spent, or anything was published live. Return plain text with a title, summary, 3 sections, and 3 takeaways.`,
+    `Task: ${task}\nMemory:\n${files.memory}`,
+  );
+  if (!llm) return localDeliverable(task, slug, directorName);
+  const local = localDeliverable(task, slug, directorName);
+  return {
+    ...local,
+    summary: llm.slice(0, 1200),
+    sections: [
+      { heading: "LLM draft", body: llm.slice(0, 4000) },
+      ...local.sections.slice(1),
+    ],
+  };
+}
+
+function json(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: http.IncomingMessage): Promise<any> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function agentList() {
+  return ALL_SEEDED_AGENTS.filter((a) => a.role === "director" || a.role === "cos").map((a) => {
+    const files = readAgent(a.slug);
+    return { slug: a.slug, name: a.name, persona: files.persona, memory: files.memory };
+  });
+}
+
+async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
+  const url = new URL(req.url || "/", `http://${req.headers.host}`);
+  if (!url.pathname.startsWith("/api/")) return false;
+  const rt = loadRuntime();
+
+  try {
+    if (req.method === "GET" && url.pathname === "/api/state") {
+      const llm = llmConfig();
+      json(res, 200, {
+        agents: agentList(),
+        tasks: rt.tasks,
+        approvals: rt.approvals,
+        hired: rt.hired,
+        llm: { enabled: llm.enabled, provider: llm.provider },
+      });
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/route") {
+      const body = await readBody(req);
+      json(res, 200, routeTask(String(body.text || "")));
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/tasks") {
+      const body = await readBody(req);
+      const text = String(body.text || "").trim();
+      if (!text) {
+        json(res, 400, { error: "Task text required" });
+        return true;
+      }
+      const routed = routeTask(text);
+      const risk = detectRiskyIntent(text);
+      const task: TaskRecord = {
+        id: `task-${Date.now()}`,
+        text,
+        slug: routed.slug,
+        directorName: routed.directorName,
+        status: "working",
+        createdAt: new Date().toISOString(),
+      };
+      rt.tasks.unshift(task);
+      let blocked: { title: string; message: string } | undefined;
+      if (risk) {
+        const decision = evaluateGuardrail({ action: risk, approved: false, detail: text });
+        blocked = { title: decision.title, message: decision.message };
+        const action = approvalAction(risk);
+        if (action) {
+          rt.approvals.unshift({
+            id: `appr-${Date.now()}`,
+            action,
+            detail: text,
+            status: "pending",
+            createdAt: new Date().toISOString(),
+          });
+        }
+        task.status = "blocked";
+      }
+      saveRuntime(rt);
+      json(res, 200, { task, blocked, route: routed });
+      return true;
+    }
+
+    const complete = url.pathname.match(/^\/api\/tasks\/([^/]+)\/complete$/);
+    if (req.method === "POST" && complete) {
+      const task = rt.tasks.find((t) => t.id === complete[1]);
+      if (!task) {
+        json(res, 404, { error: "Task not found" });
+        return true;
+      }
+      task.deliverable = await makeDeliverable(task.text, task.slug, task.directorName);
+      task.status = "review";
+      appendMemory(task.slug, `Completed "${task.text}". Takeaways: ${task.deliverable.takeaways.join(" | ")}`);
+      saveRuntime(rt);
+      json(res, 200, task);
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/chat") {
+      const body = await readBody(req);
+      const agentId = String(body.agentId || "");
+      const message = String(body.message || "");
+      const seeded = ALL_SEEDED_AGENTS.find((a) => a.id === agentId);
+      const hired = rt.hired.find((h) => h.id === agentId);
+      const name = seeded?.name || hired?.name || "Villager";
+      const slug = seeded?.slug || hired?.slug || "atlas";
+      const files = readAgent(slug === "alex" ? "atlas" : slug);
+      const llm = await llmComplete(
+        `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
+        message,
+      );
+      const reply =
+        llm ||
+        `${name}: I heard you. "${message}". ${
+          seeded?.role === "cos"
+            ? "I can route that, fetch a director, or open the to-do list."
+            : seeded?.personality || "I'll note that for the director."
+        }`;
+      json(res, 200, { reply, speaker: name });
+      return true;
+    }
+
+    const mem = url.pathname.match(/^\/api\/agents\/([^/]+)\/memory$/);
+    if (req.method === "POST" && mem) {
+      const body = await readBody(req);
+      appendMemory(mem[1], String(body.note || ""));
+      json(res, 200, { ok: true });
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/guard") {
+      const body = await readBody(req);
+      const decision = evaluateGuardrail({
+        action: body.action as GuardedAction,
+        approved: Boolean(body.approved),
+        detail: body.detail,
+      });
+      json(res, 200, decision);
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/approvals") {
+      const body = await readBody(req);
+      const action = body.action as ApprovalRecord["action"];
+      const decision = evaluateGuardrail({ action, approved: false, detail: body.detail });
+      const approval: ApprovalRecord = {
+        id: `appr-${Date.now()}`,
+        action,
+        detail: String(body.detail || ""),
+        status: "pending",
+        createdAt: new Date().toISOString(),
+      };
+      rt.approvals.unshift(approval);
+      saveRuntime(rt);
+      json(res, 200, { approval, decision });
+      return true;
+    }
+
+    const appr = url.pathname.match(/^\/api\/approvals\/([^/]+)$/);
+    if (req.method === "POST" && appr) {
+      const body = await readBody(req);
+      const item = rt.approvals.find((a) => a.id === appr[1]);
+      if (!item) {
+        json(res, 404, { error: "Approval not found" });
+        return true;
+      }
+      item.status = body.approve ? "approved" : "denied";
+      saveRuntime(rt);
+      json(res, 200, item);
+      return true;
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/hire") {
+      const body = await readBody(req);
+      const decision = evaluateGuardrail({ action: "hire", approved: Boolean(body.approved) });
+      if (!decision.allowed) {
+        json(res, 403, { error: decision.message, decision });
+        return true;
+      }
+      const director = DIRECTORS.find((d) => d.id === body.directorId);
+      if (!director) {
+        json(res, 400, { error: "Unknown director" });
+        return true;
+      }
+      const worker = {
+        id: `hire-${Date.now()}`,
+        name: String(body.name || "New Worker"),
+        directorId: director.id,
+        slug: director.slug,
+      };
+      rt.hired.push(worker);
+      appendMemory(director.slug, `Hired yellow-vest worker ${worker.name}.`);
+      saveRuntime(rt);
+      json(res, 200, { worker });
+      return true;
+    }
+
+    json(res, 404, { error: "Not found" });
+    return true;
+  } catch (err) {
+    json(res, 500, { error: err instanceof Error ? err.message : "Server error" });
+    return true;
+  }
+}
+
+async function main(): Promise<void> {
+  ensureDirs();
+  const vite = isProd
+    ? null
+    : await createViteServer({
+        root: ROOT,
+        server: { middlewareMode: true },
+        appType: "spa",
+      });
+
+  const server = http.createServer(async (req, res) => {
+    if (await handleApi(req, res)) return;
+    if (vite) {
+      vite.middlewares(req, res, () => {
+        res.statusCode = 404;
+        res.end("Not found");
+      });
+      return;
+    }
+    const dist = path.join(ROOT, "dist");
+    const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
+    let file = path.join(dist, urlPath === "/" ? "index.html" : urlPath);
+    if (!file.startsWith(dist)) {
+      res.statusCode = 403;
+      res.end("Forbidden");
+      return;
+    }
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, "index.html");
+    const ext = path.extname(file);
+    const types: Record<string, string> = {
+      ".html": "text/html",
+      ".js": "text/javascript",
+      ".css": "text/css",
+      ".svg": "image/svg+xml",
+      ".json": "application/json",
+    };
+    res.writeHead(200, { "Content-Type": types[ext] || "application/octet-stream" });
+    fs.createReadStream(file).pipe(res);
+  });
+
+  server.listen(PORT, "0.0.0.0", () => {
+    console.log(`My Agent Village running at http://127.0.0.1:${PORT}`);
+  });
+}
+
+main();

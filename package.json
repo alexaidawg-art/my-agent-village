@@ -1,0 +1,25 @@
+{
+  "name": "my-agent-village",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A playable, local-first top-down 16-bit AI Agent Village for Alex.",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server/index.ts",
+    "start": "npm run build && NODE_ENV=production tsx server/index.ts",
+    "build": "tsc --noEmit && vite build",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run && npm run typecheck && npm run build",
+    "preview": "vite preview"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

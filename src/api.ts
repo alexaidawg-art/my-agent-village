@@ -1,0 +1,97 @@
+export interface AgentFile {
+  slug: string;
+  name: string;
+  persona: string;
+  memory: string;
+}
+
+export interface TaskRecord {
+  id: string;
+  text: string;
+  slug: string;
+  directorName: string;
+  status: "queued" | "working" | "review" | "blocked";
+  deliverable?: Deliverable;
+  createdAt: string;
+}
+
+export interface Deliverable {
+  title: string;
+  summary: string;
+  sections: { heading: string; body: string }[];
+  takeaways: string[];
+  draftEmail?: string;
+  needsApproval?: "spend" | "publish" | "email_send" | null;
+}
+
+export interface ApprovalRecord {
+  id: string;
+  action: "spend" | "publish" | "email_send" | "hire";
+  detail: string;
+  status: "pending" | "approved" | "denied";
+  createdAt: string;
+}
+
+export interface VillageState {
+  agents: AgentFile[];
+  tasks: TaskRecord[];
+  approvals: ApprovalRecord[];
+  hired: { id: string; name: string; directorId: string; slug: string }[];
+  llm: { enabled: boolean; provider: string };
+}
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: res.statusText }));
+    throw new Error(err.error || res.statusText);
+  }
+  return res.json() as Promise<T>;
+}
+
+export const api = {
+  state: () => json<VillageState>("/api/state"),
+  route: (text: string) => json<{ slug: string; directorName: string; reason: string }>("/api/route", {
+    method: "POST",
+    body: JSON.stringify({ text }),
+  }),
+  createTask: (text: string) =>
+    json<{ task: TaskRecord; blocked?: { title: string; message: string } }>("/api/tasks", {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }),
+  completeTask: (id: string) => json<TaskRecord>(`/api/tasks/${id}/complete`, { method: "POST" }),
+  chat: (agentId: string, message: string) =>
+    json<{ reply: string; speaker: string }>("/api/chat", {
+      method: "POST",
+      body: JSON.stringify({ agentId, message }),
+    }),
+  appendMemory: (slug: string, note: string) =>
+    json<{ ok: boolean }>(`/api/agents/${slug}/memory`, {
+      method: "POST",
+      body: JSON.stringify({ note }),
+    }),
+  requestApproval: (action: ApprovalRecord["action"], detail: string) =>
+    json<{ approval: ApprovalRecord; decision: { title: string; message: string; allowed: boolean } }>(
+      "/api/approvals",
+      { method: "POST", body: JSON.stringify({ action, detail }) },
+    ),
+  resolveApproval: (id: string, approve: boolean) =>
+    json<ApprovalRecord>(`/api/approvals/${id}`, {
+      method: "POST",
+      body: JSON.stringify({ approve }),
+    }),
+  hire: (directorId: string, name: string) =>
+    json<{ worker: { id: string; name: string; directorId: string; slug: string } }>("/api/hire", {
+      method: "POST",
+      body: JSON.stringify({ directorId, name, approved: true }),
+    }),
+  guard: (action: "email_send" | "spend" | "publish", detail: string) =>
+    json<{ title: string; message: string; allowed: boolean }>("/api/guard", {
+      method: "POST",
+      body: JSON.stringify({ action, detail }),
+    }),
+};
