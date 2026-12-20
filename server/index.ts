@@ -12,10 +12,18 @@ import {
   resolveContainedPath,
   writeAllowedAgentMemory,
 } from "../src/shared/agentsafe";
-import { DIRECTORS, ALL_SEEDED_AGENTS } from "../src/shared/org";
+import { DIRECTORS, ALL_SEEDED_AGENTS, GROK_BOT } from "../src/shared/org";
+import {
+  assignDirector,
+  fallbackNotice,
+  liveBadge,
+  looksLikeTask,
+  withFallbackNotice,
+} from "../src/shared/delegation";
 import { routeTask } from "../src/shared/routing";
 import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
 import {
+  allAgentModels,
   completeOpenRouter,
   localStatus,
   openRouterKeyPresent,
@@ -48,6 +56,9 @@ interface Deliverable {
   needsApproval?: GuardedAction | null;
   model?: string;
   provider?: string;
+  badge?: string;
+  fallback?: boolean;
+  fallbackReason?: string;
 }
 
 let lastOpenRouterFallback = false;
@@ -59,7 +70,10 @@ function headerOpenRouterKey(req: http.IncomingMessage): string {
 }
 
 function currentLlmStatus(headerKey = ""): LlmStatus {
-  if (openRouterKeyPresent(process.env, headerKey)) return openRouterStatus(process.env, lastOpenRouterFallback, headerKey);
+  const models = allAgentModels(process.env);
+  if (openRouterKeyPresent(process.env, headerKey)) {
+    return { ...openRouterStatus(process.env, lastOpenRouterFallback, headerKey), models };
+  }
   const legacy = llmConfig();
   if (legacy.enabled) {
     return {
@@ -67,10 +81,10 @@ function currentLlmStatus(headerKey = ""): LlmStatus {
       provider: legacy.provider,
       badge: `LLM: ${legacy.provider}`,
       fallback: false,
-      models: {},
+      models,
     };
   }
-  return localStatus(false);
+  return { ...localStatus(false), models };
 }
 
 interface TaskRecord {
@@ -78,7 +92,7 @@ interface TaskRecord {
   text: string;
   slug: string;
   directorName: string;
-  status: "queued" | "working" | "review" | "blocked";
+  status: "queued" | "assigned" | "working" | "review" | "done" | "blocked";
   deliverable?: Deliverable;
   createdAt: string;
 }
@@ -181,20 +195,34 @@ function llmConfig(): { enabled: boolean; provider: string; base?: string; key?:
   return { enabled: false, provider: "local" };
 }
 
+interface LlmReply {
+  text: string | null;
+  model: string;
+  provider: string;
+  fallback: boolean;
+  fallbackReason?: string;
+}
+
 async function llmComplete(
   system: string,
   user: string,
   slug: string,
   apiKey = "",
-): Promise<{ text: string; model: string; provider: string } | null> {
+): Promise<LlmReply | null> {
   if (openRouterKeyPresent(process.env, apiKey)) {
     const result = await completeOpenRouter({ slug, system, user, apiKey });
-    if (result) {
+    if (result?.ok) {
       lastOpenRouterFallback = false;
-      return { text: result.text, model: result.model, provider: "openrouter" };
+      return { text: result.text, model: result.model, provider: "openrouter", fallback: false };
     }
     lastOpenRouterFallback = true;
-    return null;
+    return {
+      text: null,
+      model: result?.model || "local-village",
+      provider: "local",
+      fallback: true,
+      fallbackReason: result?.reason || "the live model did not answer",
+    };
   }
 
   const cfg = llmConfig();
@@ -215,12 +243,34 @@ async function llmComplete(
         temperature: 0.4,
       }),
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      return {
+        text: null,
+        model: cfg.model || "unknown",
+        provider: "local",
+        fallback: true,
+        fallbackReason: `legacy model HTTP ${res.status}`,
+      };
+    }
     const data = (await res.json()) as { choices?: { message?: { content?: string } }[] };
     const text = data.choices?.[0]?.message?.content ?? null;
-    return text ? { text, model: cfg.model || "unknown", provider: cfg.provider } : null;
+    return text
+      ? { text, model: cfg.model || "unknown", provider: cfg.provider, fallback: false }
+      : {
+          text: null,
+          model: cfg.model || "unknown",
+          provider: "local",
+          fallback: true,
+          fallbackReason: "the live model returned an empty reply",
+        };
   } catch {
-    return null;
+    return {
+      text: null,
+      model: cfg.model || "unknown",
+      provider: "local",
+      fallback: true,
+      fallbackReason: "could not reach the live model",
+    };
   }
 }
 
@@ -268,6 +318,8 @@ async function localDeliverable(task: string, slug: string, directorName: string
     needsApproval: risk,
     model: "local-village",
     provider: "local",
+    badge: "Local mode",
+    fallback: false,
   };
 }
 
@@ -280,16 +332,86 @@ async function makeDeliverable(task: string, slug: string, directorName: string,
     apiKey,
   );
   const local = await localDeliverable(task, slug, directorName);
-  if (!llm) return local;
+  if (llm?.text && !llm.fallback) {
+    return {
+      ...local,
+      summary: llm.text.slice(0, 1200),
+      sections: [
+        { heading: "Model draft", body: llm.text.slice(0, 4000) },
+        ...local.sections.slice(1),
+      ],
+      model: llm.model,
+      provider: llm.provider,
+      badge: liveBadge(llm.model, llm.provider),
+      fallback: false,
+    };
+  }
+  if (llm?.fallback) {
+    const reason = llm.fallbackReason || "the live model did not answer";
+    return {
+      ...local,
+      summary: `${fallbackNotice(reason)}\n\n${local.summary}`,
+      fallback: true,
+      fallbackReason: reason,
+      badge: "Local mode",
+    };
+  }
+  return local;
+}
+
+function localChatReply(
+  message: string,
+  seeded: (typeof ALL_SEEDED_AGENTS)[number] | undefined,
+): string {
+  return `I heard you. "${message}". ${
+    seeded?.role === "cos"
+      ? "I can route that, fetch a director, or open the to-do list."
+      : seeded?.aiBrain
+        ? `${seeded.personality} I am ${seeded.aiBrain}${seeded.villageName ? `, village name ${seeded.villageName}` : ""}.`
+        : seeded?.personality || "I'll note that for the director."
+  }`;
+}
+
+async function runAgentChat(
+  agentId: string,
+  message: string,
+  rt: Runtime,
+  requestKey: string,
+): Promise<{
+  reply: string;
+  speaker: string;
+  model: string;
+  provider: string;
+  badge: string;
+  fallback: boolean;
+  fallbackReason?: string;
+}> {
+  const seeded = ALL_SEEDED_AGENTS.find((a) => a.id === agentId);
+  const hired = rt.hired.find((h) => h.id === agentId);
+  const name = seeded?.name || hired?.name || "Villager";
+  const slug = seeded?.slug || hired?.slug || "grok-bot";
+  const safeSlug = slug === "alex" ? "grok-bot" : slug;
+  const files = await readAgent(safeSlug);
+  const llm = await llmComplete(
+    `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
+    message,
+    slug === "alex" ? "grok-bot" : slug,
+    requestKey,
+  );
+  const fallback = Boolean(llm?.fallback);
+  const live = Boolean(llm?.text && !fallback);
+  const base = live ? llm!.text! : localChatReply(message, seeded);
+  const reply = fallback ? withFallbackNotice(base, llm?.fallbackReason) : base;
+  const model = live ? llm!.model : "local-village";
+  const provider = live ? llm!.provider : "local";
   return {
-    ...local,
-    summary: llm.text.slice(0, 1200),
-    sections: [
-      { heading: "Model draft", body: llm.text.slice(0, 4000) },
-      ...local.sections.slice(1),
-    ],
-    model: llm.model,
-    provider: llm.provider,
+    reply,
+    speaker: name,
+    model,
+    provider,
+    badge: liveBadge(model, provider, fallback || !live),
+    fallback,
+    fallbackReason: fallback ? llm?.fallbackReason : undefined,
   };
 }
 
@@ -320,6 +442,49 @@ function allowLlmCall(req: http.IncomingMessage): boolean {
   recent.push(now);
   llmHits.set(key, recent);
   return true;
+}
+
+async function createVillageTask(
+  rt: Runtime,
+  text: string,
+  directorId: string | undefined,
+  requestKey: string,
+  runNow: boolean,
+): Promise<{ task: TaskRecord; blocked?: { title: string; message: string }; route: ReturnType<typeof assignDirector> }> {
+  const routed = assignDirector(text, directorId);
+  const risk = detectRiskyIntent(text);
+  const task: TaskRecord = {
+    id: `task-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+    text,
+    slug: routed.slug,
+    directorName: routed.directorName,
+    status: "assigned",
+    createdAt: new Date().toISOString(),
+  };
+  rt.tasks.unshift(task);
+  let blocked: { title: string; message: string } | undefined;
+  if (risk) {
+    const decision = evaluateGuardrail({ action: risk, approved: false, detail: text });
+    blocked = { title: decision.title, message: decision.message };
+    const action = approvalAction(risk);
+    if (action) {
+      rt.approvals.unshift({
+        id: `appr-${Date.now()}`,
+        action,
+        detail: text,
+        status: "pending",
+        createdAt: new Date().toISOString(),
+      });
+    }
+    task.status = "blocked";
+  } else if (runNow) {
+    task.status = "working";
+    task.deliverable = await makeDeliverable(task.text, task.slug, task.directorName, requestKey);
+    task.status = "done";
+    await appendMemory(task.slug, `Completed "${task.text}". Takeaways: ${task.deliverable.takeaways.join(" | ")}`);
+  }
+  await saveRuntime(rt);
+  return { task, blocked, route: routed };
 }
 
 async function requireViewer(req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
@@ -411,35 +576,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         json(res, 400, { error: "Task text required" });
         return true;
       }
-      const routed = routeTask(text);
-      const risk = detectRiskyIntent(text);
-      const task: TaskRecord = {
-        id: `task-${Date.now()}`,
-        text,
-        slug: routed.slug,
-        directorName: routed.directorName,
-        status: "working",
-        createdAt: new Date().toISOString(),
-      };
-      rt.tasks.unshift(task);
-      let blocked: { title: string; message: string } | undefined;
-      if (risk) {
-        const decision = evaluateGuardrail({ action: risk, approved: false, detail: text });
-        blocked = { title: decision.title, message: decision.message };
-        const action = approvalAction(risk);
-        if (action) {
-          rt.approvals.unshift({
-            id: `appr-${Date.now()}`,
-            action,
-            detail: text,
-            status: "pending",
-            createdAt: new Date().toISOString(),
-          });
-        }
-        task.status = "blocked";
-      }
-      await saveRuntime(rt);
-      json(res, 200, { task, blocked, route: routed });
+      const directorId = clip(String(body.directorId || "auto"), 80);
+      const created = await createVillageTask(rt, text, directorId, requestKey, false);
+      json(res, 200, created);
       return true;
     }
 
@@ -455,8 +594,14 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         json(res, 404, { error: "Task not found" });
         return true;
       }
+      if (task.status === "blocked") {
+        json(res, 200, task);
+        return true;
+      }
+      task.status = "working";
+      await saveRuntime(rt);
       task.deliverable = await makeDeliverable(task.text, task.slug, task.directorName, requestKey);
-      task.status = "review";
+      task.status = "done";
       await appendMemory(task.slug, `Completed "${task.text}". Takeaways: ${task.deliverable.takeaways.join(" | ")}`);
       await saveRuntime(rt);
       json(res, 200, task);
@@ -472,37 +617,56 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       const body = await readBody(req);
       const agentId = clip(String(body.agentId || ""), 80);
       const message = clip(String(body.message || ""));
+      if (!message) {
+        json(res, 400, { error: "Message required" });
+        return true;
+      }
+
+      if (agentId === "everyone") {
+        const speakers = [GROK_BOT, ...DIRECTORS];
+        const replies = [];
+        for (const speaker of speakers) {
+          replies.push(await runAgentChat(speaker.id, message, rt, requestKey));
+        }
+        json(res, 200, {
+          reply: replies.map((r) => `${r.speaker}: ${r.reply}`).join("\n\n"),
+          speaker: "Everyone",
+          model: replies.every((r) => r.provider === "openrouter") ? "meeting" : "local-village",
+          provider: replies.some((r) => r.provider === "openrouter") ? "openrouter" : "local",
+          badge: replies.map((r) => `${r.speaker}: ${r.badge}`).join(" · "),
+          fallback: replies.some((r) => r.fallback),
+          replies,
+        });
+        return true;
+      }
+
       const seeded = ALL_SEEDED_AGENTS.find((a) => a.id === agentId);
       const hired = rt.hired.find((h) => h.id === agentId);
-      const name = seeded?.name || hired?.name || "Villager";
       const slug = seeded?.slug || hired?.slug || "grok-bot";
       const safeSlug = slug === "alex" ? "grok-bot" : slug;
       if (!isAllowedAgentSlug(safeSlug)) {
         json(res, 400, { error: "Unknown agent" });
         return true;
       }
-      const files = await readAgent(safeSlug);
-      const llm = await llmComplete(
-        `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
-        message,
-        slug === "alex" ? "grok-bot" : slug,
-        requestKey,
-      );
-      const reply =
-        llm?.text ||
-        `I heard you. "${message}". ${
-          seeded?.role === "cos"
-            ? "I can route that, fetch a director, or open the to-do list."
-            : seeded?.aiBrain
-            ? `${seeded.personality} I am ${seeded.aiBrain}${seeded.villageName ? `, village name ${seeded.villageName}` : ""}.`
-            : seeded?.personality || "I'll note that for the director."
-        }`;
-      json(res, 200, {
-        reply,
-        speaker: name,
-        model: llm?.model || "local-village",
-        provider: llm?.provider || "local",
-      });
+
+      const chat = await runAgentChat(agentId, message, rt, requestKey);
+      if (agentId === "grok-bot" && looksLikeTask(message)) {
+        const created = await createVillageTask(rt, message, "auto", requestKey, true);
+        const directorBit = created.blocked
+          ? `${created.blocked.title}. ${created.blocked.message}`
+          : `${created.task.directorName} finished the assignment.`;
+        const deliverableText = created.task.deliverable
+          ? `\n\n${created.task.directorName} (${created.task.deliverable.badge || "Local mode"}):\n${created.task.deliverable.summary}`
+          : "";
+        json(res, 200, {
+          ...chat,
+          reply: `${chat.reply}\n\nAssigned to ${created.task.directorName}. ${directorBit}${deliverableText}`,
+          delegated: created,
+        });
+        return true;
+      }
+
+      json(res, 200, chat);
       return true;
     }
 

@@ -183,7 +183,8 @@ button.primary {
 .hall-sheet textarea,
 .panel input,
 .modal input,
-.talk-sheet input {
+.talk-sheet input,
+.talk-sheet select {
   width: 100%;
   background: #12141b;
   color: var(--ink);
@@ -214,6 +215,19 @@ button.primary {
   color: var(--amber);
 }
 
+button.task-card {
+  width: 100%;
+  text-align: left;
+  font-weight: 600;
+}
+
+.model-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+}
+
 .chat {
   position: absolute;
   left: 12px;
@@ -240,7 +254,7 @@ button.primary {
 }
 
 .history {
-  max-height: 180px;
+  max-height: 240px;
   overflow: auto;
 }
 
@@ -312,14 +326,15 @@ button.primary {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  overflow: auto;
+  overflow: hidden;
 }
 
 .talk-sheet .history,
 .hall-sheet .history {
   min-height: 88px;
-  max-height: 180px;
-  flex: 0 0 auto;
+  max-height: 240px;
+  flex: 1 1 auto;
+  overflow: auto;
 }
 
 .talk-sheet .task-list {
@@ -408,14 +423,20 @@ button.primary {
   .hall-sheet {
     left: 8px;
     transform: none;
-    max-height: 62vh;
+    max-height: 72vh;
+    overflow: hidden;
   }
 
   .talk-actions {
-    position: sticky;
-    bottom: 0;
+    position: static;
     background: #1b1f2a;
     padding-top: 4px;
+    flex: 0 0 auto;
+  }
+
+  .talk-sheet textarea,
+  .hall-sheet textarea {
+    flex: 0 0 auto;
   }
 
   .panel {

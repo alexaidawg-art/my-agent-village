@@ -10,7 +10,7 @@ export interface TaskRecord {
   text: string;
   slug: string;
   directorName: string;
-  status: "queued" | "working" | "review" | "blocked";
+  status: "queued" | "assigned" | "working" | "review" | "done" | "blocked";
   deliverable?: Deliverable;
   createdAt: string;
 }
@@ -24,6 +24,25 @@ export interface Deliverable {
   needsApproval?: "spend" | "publish" | "email_send" | null;
   model?: string;
   provider?: string;
+  badge?: string;
+  fallback?: boolean;
+  fallbackReason?: string;
+}
+
+export interface ChatReply {
+  reply: string;
+  speaker: string;
+  model: string;
+  provider: string;
+  badge: string;
+  fallback: boolean;
+  fallbackReason?: string;
+  replies?: ChatReply[];
+  delegated?: {
+    task: TaskRecord;
+    blocked?: { title: string; message: string };
+    route: { slug: string; directorName: string; reason: string };
+  };
 }
 
 export interface ApprovalRecord {
@@ -91,14 +110,17 @@ export const api = {
     method: "POST",
     body: JSON.stringify({ text }),
   }),
-  createTask: (text: string) =>
-    json<{ task: TaskRecord; blocked?: { title: string; message: string } }>("/api/tasks", {
-      method: "POST",
-      body: JSON.stringify({ text }),
-    }),
+  createTask: (text: string, directorId = "auto") =>
+    json<{ task: TaskRecord; blocked?: { title: string; message: string }; route: { slug: string; directorName: string; reason: string } }>(
+      "/api/tasks",
+      {
+        method: "POST",
+        body: JSON.stringify({ text, directorId }),
+      },
+    ),
   completeTask: (id: string) => json<TaskRecord>(`/api/tasks/${id}/complete`, { method: "POST" }),
   chat: (agentId: string, message: string) =>
-    json<{ reply: string; speaker: string; model: string; provider: string }>("/api/chat", {
+    json<ChatReply>("/api/chat", {
       method: "POST",
       body: JSON.stringify({ agentId, message }),
     }),

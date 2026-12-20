@@ -38,12 +38,12 @@ Default OpenRouter models:
 
 | Agent | Default model | Override |
 | --- | --- | --- |
-| Grok Bot | `x-ai/grok-3-mini` | `OPENROUTER_MODEL_GROK_BOT` |
+| Grok Bot | `x-ai/grok-4.3` | `OPENROUTER_MODEL_GROK_BOT` |
 | ChatGPT / Project Zeus | `openai/gpt-4o-mini` | `OPENROUTER_MODEL_ZEUS` |
 | Meta AI / Gadget Grove | `meta-llama/llama-3.3-70b-instruct` | `OPENROUTER_MODEL_GADGET` |
-| Gemini + Canva / KDP | `google/gemini-2.5-flash` | `OPENROUTER_MODEL_KDP` |
+| Gemini + Canva / KDP | `google/gemini-3.5-flash` | `OPENROUTER_MODEL_KDP` |
 | Perplexity / Research | `perplexity/sonar` | `OPENROUTER_MODEL_RESEARCH` |
-| Claude / Play Store | `anthropic/claude-3.7-sonnet` | `OPENROUTER_MODEL_PLAY` |
+| Claude / Play Store | `anthropic/claude-sonnet-4.6` | `OPENROUTER_MODEL_PLAY` |
 | Zeely / Marketing | `openai/gpt-4o-mini` | `OPENROUTER_MODEL_MARKETING` |
 
 Optional legacy OpenAI-compatible or Ollama settings still work when `OPENROUTER_API_KEY` is unset:

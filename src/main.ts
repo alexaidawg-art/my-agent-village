@@ -1,8 +1,8 @@
 import "./style.css";
 import { Game, type ViewId } from "./game/Game";
 import { Hud } from "./ui";
-import { api } from "./api";
-import { DIRECTORS, GROK_BOT, type AgentDef } from "./shared/org";
+import { api, type ChatReply } from "./api";
+import { DIRECTORS, type AgentDef } from "./shared/org";
 
 const canvas = document.getElementById("game") as HTMLCanvasElement;
 
@@ -31,19 +31,8 @@ hud = new Hud({
     game.endMeeting();
     hud.setView("town");
   },
-  delegate: async (text: string) => game.delegate(text),
-  sendChat: async (agentId: string, message: string) => {
-    if (agentId === "everyone") {
-      const replies: string[] = [];
-      const grokReply = await game.sendChat(GROK_BOT.id, message);
-      replies.push(`${GROK_BOT.name}: ${grokReply}`);
-      for (const d of DIRECTORS) {
-        const reply = await game.sendChat(d.id, message);
-        replies.push(`${d.name}: ${reply}`);
-      }
-      api.state().then((state) => hud.setState(state)).catch(() => undefined);
-      return replies.join("\n");
-    }
+  delegate: async (text: string, directorId = "auto") => game.delegate(text, directorId),
+  sendChat: async (agentId: string, message: string): Promise<ChatReply> => {
     const reply = await game.sendChat(agentId, message);
     api.state().then((state) => hud.setState(state)).catch(() => undefined);
     return reply;

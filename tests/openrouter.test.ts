@@ -19,12 +19,12 @@ afterEach(() => {
 describe("OpenRouter model routing", () => {
   it("selects the default model for every house", () => {
     const env = {};
-    expect(modelForAgent("grok-bot", env)).toBe("x-ai/grok-3-mini");
+    expect(modelForAgent("grok-bot", env)).toBe("x-ai/grok-4.3");
     expect(modelForAgent("project-zeus", env)).toBe("openai/gpt-4o-mini");
     expect(modelForAgent("gadget-grove", env)).toBe("meta-llama/llama-3.3-70b-instruct");
-    expect(modelForAgent("kdp-ebooks", env)).toBe("google/gemini-2.5-flash");
+    expect(modelForAgent("kdp-ebooks", env)).toBe("google/gemini-3.5-flash");
     expect(modelForAgent("research", env)).toBe("perplexity/sonar");
-    expect(modelForAgent("play-store", env)).toBe("anthropic/claude-3.7-sonnet");
+    expect(modelForAgent("play-store", env)).toBe("anthropic/claude-sonnet-4.6");
     expect(modelForAgent("marketing", env)).toBe("openai/gpt-4o-mini");
   });
 
@@ -57,7 +57,7 @@ describe("OpenRouter model routing", () => {
       const headers = init?.headers as Record<string, string>;
       expect(headers.Authorization).toBe("Bearer test-key");
       const body = JSON.parse(String(init?.body));
-      expect(body.model).toBe("anthropic/claude-3.7-sonnet");
+      expect(body.model).toBe("anthropic/claude-sonnet-4.6");
       expect(body.messages[1].content).toBe("Draft a Play Store listing");
       return new Response(JSON.stringify({ choices: [{ message: { content: "Store listing draft" } }] }), {
         status: 200,
@@ -73,7 +73,7 @@ describe("OpenRouter model routing", () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
 
-    expect(result).toEqual({ text: "Store listing draft", model: "anthropic/claude-3.7-sonnet" });
+    expect(result).toEqual({ ok: true, text: "Store listing draft", model: "anthropic/claude-sonnet-4.6" });
     expect(JSON.stringify(result)).not.toContain("test-key");
   });
 
@@ -102,7 +102,11 @@ describe("OpenRouter model routing", () => {
       env: { OPENROUTER_API_KEY: "test-key" },
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
-    expect(result).toBeNull();
+    expect(result).toEqual({
+      ok: false,
+      reason: "could not reach OpenRouter",
+      model: "openai/gpt-4o-mini",
+    });
     expect(openRouterStatus({ OPENROUTER_API_KEY: "test-key" }, true).badge).toBe(
       "Local mode · $0 · OpenRouter fallback",
     );
@@ -130,7 +134,7 @@ describe("OpenRouter model routing", () => {
       apiKey: "header-key",
       fetchImpl: fetchImpl as unknown as typeof fetch,
     });
-    expect(result?.text).toBe("from header");
+    expect(result && "text" in result ? result.text : "").toBe("from header");
     expect(JSON.stringify(result)).not.toContain("header-key");
     expect(JSON.stringify(result)).not.toContain("env-key");
   });

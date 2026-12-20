@@ -2,7 +2,9 @@ import { DIRECTORS, GROK_BOT, ALEX, STARTER_WORKERS, type AgentDef } from "./sha
 import type { BuildingId } from "./shared/map";
 import type { ViewId } from "./game/Game";
 import { portraitDataUrl } from "./game/sprites";
-import { api as villageApi, clearBrowserOpenRouterKey, readBrowserOpenRouterKey, saveBrowserOpenRouterKey, type ApprovalRecord, type TaskRecord, type VillageState } from "./api";
+import { api as villageApi, clearBrowserOpenRouterKey, readBrowserOpenRouterKey, saveBrowserOpenRouterKey, type ApprovalRecord, type ChatReply, type TaskRecord, type VillageState } from "./api";
+import { taskStatusLabel } from "./shared/delegation";
+import { DEFAULT_OPENROUTER_MODELS, OPENROUTER_MODEL_LABELS } from "./shared/openrouter";
 
 const TABS: { id: ViewId; label: string }[] = [
   { id: "town", label: "Town" },
@@ -20,8 +22,8 @@ export interface UiApi {
   toggleMask: () => void;
   callMeeting: () => void;
   endMeeting: () => void;
-  delegate: (text: string) => Promise<{ task: { directorName: string; text: string }; blocked?: { title: string; message: string } }>;
-  sendChat: (agentId: string, message: string) => Promise<string>;
+  delegate: (text: string, directorId?: string) => Promise<{ task: TaskRecord; blocked?: { title: string; message: string } }>;
+  sendChat: (agentId: string, message: string) => Promise<ChatReply>;
   summon: () => void;
   hire: (directorId: string, name: string) => Promise<void>;
   resolveApproval: (id: string, approve: boolean) => Promise<void>;
@@ -43,8 +45,11 @@ export class Hud {
   sheet: "none" | "todo" | "hall" = "none";
   hallMinimized = false;
   hallTarget = "grok-bot";
-  todoLog: { who: string; text: string }[] = [];
+  todoDirector = "auto";
+  todoLog: { who: string; text: string; model?: string }[] = [];
   hallLog: { who: string; text: string; model?: string }[] = [];
+  chatHistory: { who: string; text: string; model?: string }[] = [];
+  chatMeeting = false;
 
   constructor(api: UiApi) {
     this.api = api;
@@ -153,6 +158,15 @@ export class Hud {
           <input id="openrouter-key" type="password" autocomplete="off" placeholder="${saved ? "Key saved in this browser" : "sk-or-v1-..."}" />
           <p class="settings-note">Saved only in this browser — never committed to GitHub or logged on the server.</p>
           <p class="model-line" id="settings-status">${saved ? "A key is saved in this browser." : "No browser key saved. The village stays in local mode unless the server already has a key."}</p>
+          <div class="model-list">
+            <strong>Live OpenRouter models</strong>
+            ${Object.entries(this.state?.llm.models && Object.keys(this.state.llm.models).length ? this.state.llm.models : DEFAULT_OPENROUTER_MODELS)
+              .map(
+                ([slug, model]) =>
+                  `<div class="model-line">${escapeHtml(OPENROUTER_MODEL_LABELS[slug] || slug)} · ${escapeHtml(model)}</div>`,
+              )
+              .join("")}
+          </div>
           <div class="row talk-actions">
             <button class="primary" id="key-save">Save Key</button>
             <button id="key-test">Test Connection</button>
@@ -203,8 +217,15 @@ export class Hud {
     if (this.pendingDeliverable) {
       const task = this.pendingDeliverable;
       this.pendingDeliverable = null;
-      this.showDeliverable(task);
+      this.showDeliverable(task, true);
+      return;
     }
+    if (this.view === "town-hall") this.openTownHallTalk();
+  }
+
+  scrollHistory(id: string): void {
+    const log = this.overlay.querySelector<HTMLElement>(`#${id}, .history`);
+    if (log) log.scrollTop = log.scrollHeight;
   }
 
   focusInput(id: string): void {
@@ -229,10 +250,23 @@ export class Hud {
       <div class="modal-backdrop talk-backdrop">
         <div class="modal talk-sheet" role="dialog" aria-label="To-do">
           <h2>To-do</h2>
-          <p>Type a task or message. Grok Bot routes it to the right director.</p>
+          <p>Type a task or message. Grok Bot can choose the house, or you can assign one yourself.</p>
+          <label for="todo-director">Assign to</label>
+          <select id="todo-director">
+            <option value="auto" ${this.todoDirector === "auto" ? "selected" : ""}>Auto — Grok Bot chooses</option>
+            ${DIRECTORS.map(
+              (d) =>
+                `<option value="${escapeHtml(d.id)}" ${this.todoDirector === d.id ? "selected" : ""}>${escapeHtml(d.aiBrain ?? d.name)} · ${escapeHtml(d.title.replace(/^.*?Director, /, ""))}</option>`,
+            ).join("")}
+          </select>
           <div class="history" id="todo-log">
             ${this.todoLog
-              .map((h) => `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${escapeHtml(h.who)}:</strong> ${escapeHtml(h.text)}</div>`)
+              .map(
+                (h) =>
+                  `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${escapeHtml(h.who)}:</strong> ${escapeHtml(h.text)}${
+                    h.model ? `<div class="model-line">${escapeHtml(h.model)}</div>` : ""
+                  }</div>`,
+              )
               .join("")}
           </div>
           <textarea id="task-input" rows="3" placeholder="Example: Draft a Shopify listing for a pocket translator"></textarea>
@@ -244,7 +278,9 @@ export class Hud {
             ${tasks
               .map(
                 (t) =>
-                  `<div class="card"><strong>${escapeHtml(t.directorName)}</strong> · ${escapeHtml(t.status)}<br>${escapeHtml(t.text)}</div>`,
+                  `<button class="card task-card" type="button" data-task="${escapeHtml(t.id)}"><strong>${escapeHtml(t.directorName)}</strong> · ${escapeHtml(taskStatusLabel(t.status))}<br>${escapeHtml(t.text)}${
+                    t.deliverable ? `<div class="model-line">${escapeHtml(t.deliverable.badge || t.deliverable.model || "Local mode")} · tap to read</div>` : ""
+                  }</button>`,
               )
               .join("")}
           </div>
@@ -253,17 +289,19 @@ export class Hud {
     `;
     const send = async () => {
       const input = this.overlay.querySelector<HTMLTextAreaElement>("#task-input")!;
+      const picker = this.overlay.querySelector<HTMLSelectElement>("#todo-director");
       const text = input.value.trim();
       if (!text) return;
+      this.todoDirector = picker?.value || "auto";
       input.value = "";
       this.todoLog.push({ who: "Alex", text });
       this.openTodo();
       try {
-        const created = await this.api.delegate(text);
+        const created = await this.api.delegate(text, this.todoDirector);
         if (!created.blocked) {
           this.todoLog.push({
             who: "Grok Bot",
-            text: `Routed to ${created.task.directorName}. I'll bring the reply back here.`,
+            text: `Assigned to ${created.task.directorName}. Status: Assigned → Working. I'll bring the Deliverable Card back here.`,
           });
         }
       } catch (err) {
@@ -273,7 +311,17 @@ export class Hud {
     };
     this.overlay.querySelector("#panel-close")!.addEventListener("click", () => this.closePanels());
     this.overlay.querySelector("#task-send")!.addEventListener("click", () => void send());
+    this.overlay.querySelector("#todo-director")!.addEventListener("change", (e) => {
+      this.todoDirector = (e.target as HTMLSelectElement).value;
+    });
+    this.overlay.querySelectorAll<HTMLButtonElement>("[data-task]").forEach((btn) => {
+      btn.onclick = () => {
+        const task = (this.state?.tasks ?? []).find((t) => t.id === btn.dataset.task);
+        if (task?.deliverable) this.showDeliverable(task, true);
+      };
+    });
     this.bindEnter("task-input", () => void send());
+    this.scrollHistory("todo-log");
     this.focusInput("task-input");
   }
 
@@ -336,7 +384,17 @@ export class Hud {
       this.openTownHallTalk();
       try {
         const reply = await this.api.sendChat(target.id, text);
-        this.hallLog.push({ who: target.label, text: reply });
+        if (reply.replies?.length) {
+          for (const item of reply.replies) {
+            this.hallLog.push({ who: item.speaker, text: item.reply, model: item.badge || item.model });
+          }
+        } else {
+          this.hallLog.push({ who: target.label, text: reply.reply, model: reply.badge || reply.model });
+        }
+        if (reply.delegated?.task.deliverable) {
+          this.showDeliverable(reply.delegated.task, true);
+          return;
+        }
       } catch (err) {
         this.hallLog.push({ who: target.label, text: err instanceof Error ? err.message : "No reply yet." });
       }
@@ -358,6 +416,7 @@ export class Hud {
         this.openTownHallTalk();
       };
     });
+    this.scrollHistory("hall-log");
     this.focusInput("hall-input");
   }
 
@@ -461,6 +520,8 @@ export class Hud {
 
   openChat(agent: AgentDef, history: { who: string; text: string; model?: string }[], meeting = false): void {
     this.chatAgent = agent;
+    this.chatHistory = history;
+    this.chatMeeting = meeting;
     const portrait = portraitDataUrl(agent);
     this.overlay.innerHTML = `
       <div class="chat">
@@ -479,12 +540,12 @@ export class Hud {
               </div>`
             : ""
         }
-        <div class="history">
+        <div class="history" id="chat-log">
           ${history
             .map(
               (h) =>
                 `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${escapeHtml(h.who)}:</strong> ${escapeHtml(h.text)}${
-                  h.model ? `<div class="model-line">Model: ${escapeHtml(h.model)}</div>` : ""
+                  h.model ? `<div class="model-line">${escapeHtml(h.model)}</div>` : ""
                 }</div>`,
             )
             .join("")}
@@ -501,7 +562,17 @@ export class Hud {
       const input = this.overlay.querySelector<HTMLTextAreaElement>("#chat-input")!;
       const text = input.value.trim();
       if (!text || !this.chatAgent) return;
-      await this.api.sendChat(this.chatAgent.id, text);
+      input.value = "";
+      try {
+        const reply = await this.api.sendChat(this.chatAgent.id, text);
+        if (reply.delegated?.task.deliverable) this.pendingDeliverable = reply.delegated.task;
+      } catch (err) {
+        this.chatHistory.push({
+          who: this.chatAgent.name,
+          text: err instanceof Error ? err.message : "No reply yet.",
+        });
+      }
+      if (this.chatAgent) this.openChat(this.chatAgent, this.chatHistory, this.chatMeeting);
     };
     this.overlay.querySelector("#chat-send")!.addEventListener("click", send);
     this.overlay.querySelector("#chat-close")!.addEventListener("click", () => this.closePanels());
@@ -511,6 +582,7 @@ export class Hud {
         void send();
       }
     });
+    this.scrollHistory("chat-log");
     this.overlay.querySelectorAll<HTMLButtonElement>("[data-meet]").forEach((btn) => {
       btn.onclick = () => {
         const id = btn.dataset.meet!;
@@ -528,18 +600,20 @@ export class Hud {
     });
   }
 
-  showDeliverable(task: TaskRecord): void {
+  showDeliverable(task: TaskRecord, forceCard = false): void {
     const d = task.deliverable;
     if (!d) return;
     if (this.sheet === "todo") {
       this.todoLog.push({
         who: task.directorName,
-        text: `${d.summary}${d.model ? ` (${d.model})` : ""}`,
+        text: `${d.summary}`,
+        model: d.badge || (d.provider === "openrouter" && d.model ? `Live · ${d.model}` : "Local mode"),
       });
-      this.openTodo();
-      return;
     }
-    if (this.sheet === "hall") {
+    if (!forceCard && this.sheet === "todo") {
+      this.sheet = "none";
+    }
+    if (!forceCard && this.sheet === "hall") {
       this.pendingDeliverable = task;
       return;
     }
@@ -547,12 +621,14 @@ export class Hud {
       this.pendingDeliverable = task;
       return;
     }
+    this.pendingDeliverable = null;
     this.overlay.innerHTML = `
       <div class="modal-backdrop">
         <div class="modal deliverable">
           <h2>Deliverable Card</h2>
           <h3>${escapeHtml(d.title)}</h3>
-          <p class="model-line">Answered by ${escapeHtml(d.model || "local-village")} · ${escapeHtml(d.provider || "local")}</p>
+          <p class="model-line">${escapeHtml(d.badge || (d.provider === "openrouter" && d.model ? `Live · ${d.model}` : "Local mode"))}</p>
+          ${d.fallbackReason ? `<p class="model-line">${escapeHtml(`OpenRouter fallback: ${d.fallbackReason}`)}</p>` : ""}
           <p>${escapeHtml(d.summary)}</p>
           ${d.sections.map((s) => `<h3>${escapeHtml(s.heading)}</h3><p>${escapeHtml(s.body)}</p>`).join("")}
           <h3>Takeaways</h3>

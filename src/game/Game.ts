@@ -16,7 +16,7 @@ import {
   STARTER_WORKERS,
   type AgentDef,
 } from "../shared/org";
-import { api, type TaskRecord, type VillageState } from "../api";
+import { api, type ChatReply, type TaskRecord, type VillageState } from "../api";
 import { drawActors, drawInterior, drawTown, type ActorView } from "./render";
 import type { Dir, Pose } from "./sprites";
 
@@ -298,11 +298,11 @@ export class Game {
     this.hooks.onChat(actor.agent, hist);
   }
 
-  async sendChat(agentId: string, message: string): Promise<string> {
+  async sendChat(agentId: string, message: string): Promise<ChatReply> {
     const hist = this.chatHistory.get(agentId) ?? [];
     hist.push({ who: "Alex", text: message });
     const res = await api.chat(agentId, message);
-    hist.push({ who: res.speaker, text: res.reply, model: res.model });
+    hist.push({ who: res.speaker, text: res.reply, model: res.badge || res.model });
     this.chatHistory.set(agentId, hist);
     if (agentId === "grok-bot") {
       const lower = message.toLowerCase();
@@ -317,7 +317,15 @@ export class Game {
         this.fetchDirector(director.id);
       }
     }
-    return res.reply;
+    if (res.delegated?.task) {
+      const director = this.actors.find((a) => a.agent.slug === res.delegated!.task.slug && a.agent.role === "director");
+      if (director) this.fetchDirector(director.id);
+      if (res.delegated.blocked) this.hooks.onBlocked(res.delegated.blocked.title, res.delegated.blocked.message);
+      else if (res.delegated.task.deliverable) this.hooks.onDeliverable(res.delegated.task);
+      const state = await api.state();
+      this.hooks.onState(state);
+    }
+    return res;
   }
 
   summonGrokBot(): void {
@@ -347,18 +355,23 @@ export class Game {
     this.hooks.onHint(`${director.agent.name} is running over.`);
   }
 
-  async delegate(text: string): Promise<{ task: { directorName: string; text: string }; blocked?: { title: string; message: string } }> {
-    const created = await api.createTask(text);
+  async delegate(
+    text: string,
+    directorId = "auto",
+  ): Promise<{ task: TaskRecord; blocked?: { title: string; message: string } }> {
+    const created = await api.createTask(text, directorId);
     if (created.blocked) this.hooks.onBlocked(created.blocked.title, created.blocked.message);
-    this.pendingTask = created.task;
+    this.pendingTask = created.blocked ? null : created.task;
     const atlas = this.grokBot();
     atlas.pose = "phone";
     const director = this.actors.find((a) => a.agent.slug === created.task.slug && a.agent.role === "director");
-    this.hooks.onHint(`Grok Bot is calling ${created.task.directorName}…`);
-    if (director) {
+    this.hooks.onHint(`Grok Bot assigned this to ${created.task.directorName}. Status: Assigned.`);
+    if (director && !created.blocked) {
       this.fetchDirector(director.id);
       director.workTimer = 4.5;
       director.busy = true;
+      created.task.status = "working";
+      this.hooks.onHint(`${created.task.directorName} is working. Status: Working.`);
     }
     const state = await api.state();
     this.hooks.onState(state);
@@ -367,12 +380,17 @@ export class Game {
 
   async finishWork(director: Actor): Promise<void> {
     if (!this.pendingTask) return;
-    const done = await api.completeTask(this.pendingTask.id);
-    this.pendingTask = null;
-    director.busy = false;
-    director.workTimer = 0;
-    this.grokBot().pose = "walk";
-    if (done.deliverable) this.hooks.onDeliverable(done);
+    try {
+      const done = await api.completeTask(this.pendingTask.id);
+      this.pendingTask = null;
+      director.busy = false;
+      director.workTimer = 0;
+      this.grokBot().pose = "walk";
+      if (done.deliverable) this.hooks.onDeliverable(done);
+      this.hooks.onHint(`${done.directorName} finished. Status: Done.`);
+    } catch (err) {
+      this.hooks.onHint(err instanceof Error ? err.message : "The director could not finish that task.");
+    }
     const state = await api.state();
     this.hooks.onState(state);
   }
