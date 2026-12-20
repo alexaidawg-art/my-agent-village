@@ -134,7 +134,8 @@ export class Hud {
         <div class="task-list">
           ${tasks
             .map(
-              (t) => `<div class="card"><strong>${t.directorName}</strong> · ${t.status}<br>${t.text}</div>`,
+              (t) =>
+                `<div class="card"><strong>${escapeHtml(t.directorName)}</strong> · ${escapeHtml(t.status)}<br>${escapeHtml(t.text)}</div>`,
             )
             .join("")}
         </div>
@@ -160,8 +161,8 @@ export class Hud {
           <div class="card"><strong>${GROK_BOT.name}</strong> · ${GROK_BOT.title}</div>
           ${DIRECTORS.map((d) => {
             const workers = [...STARTER_WORKERS.filter((w) => w.directorId === d.id), ...hired.filter((h) => h.directorId === d.id)];
-            return `<div class="card"><strong>${d.aiBrain}</strong> · ${d.villageName}<br>${d.title}<br>${d.personality}<br>Workers: ${workers
-              .map((w) => ("name" in w ? w.name : ""))
+            return `<div class="card"><strong>${escapeHtml(d.aiBrain ?? d.name)}</strong> · ${escapeHtml(d.villageName ?? "")}<br>${escapeHtml(d.title)}<br>${escapeHtml(d.personality)}<br>Workers: ${workers
+              .map((w) => escapeHtml("name" in w ? w.name : ""))
               .join(", ")}
               <div class="row">
                 <button data-help="${d.id}">Request help</button>
@@ -189,10 +190,10 @@ export class Hud {
       <div class="modal-backdrop">
         <div class="modal">
           <h2>Town Hall Interview</h2>
-          <p>${director.name} asked for help. Interview the candidate, then hire or decline.</p>
+          <p>${escapeHtml(director.name)} asked for help. Interview the candidate, then hire or decline.</p>
           <label>Candidate name</label>
-          <input id="cand-name" value="${candidate.replace(/'/g, "")}" />
-          <p>They will wear a yellow safety vest and work in ${director.title.replace("Director, ", "")}.</p>
+          <input id="cand-name" value="${escapeHtml(candidate)}" />
+          <p>They will wear a yellow safety vest and work in ${escapeHtml(director.title.replace(/^.*?Director, /, ""))}.</p>
           <div class="row">
             <button class="primary" id="hire-yes">Hire</button>
             <button id="hire-no">Not now</button>
@@ -219,10 +220,10 @@ export class Hud {
             approvals.length
               ? approvals
                   .map(
-                    (a) => `<div class="card"><strong>${a.action}</strong> · ${a.status}<br>${a.detail}
+                    (a) => `<div class="card"><strong>${escapeHtml(a.action)}</strong> · ${escapeHtml(a.status)}<br>${escapeHtml(a.detail)}
                     ${
                       a.status === "pending"
-                        ? `<div class="row"><button data-ok="${a.id}">Approve</button><button data-no="${a.id}">Deny</button></div>`
+                        ? `<div class="row"><button data-ok="${escapeHtml(a.id)}">Approve</button><button data-no="${escapeHtml(a.id)}">Deny</button></div>`
                         : ""
                     }</div>`,
                   )
@@ -254,10 +255,10 @@ export class Hud {
     this.overlay.innerHTML = `
       <div class="chat">
         <div class="chat-head">
-          <img src="${portrait}" alt="${agent.name}" />
+          <img src="${portrait}" alt="${escapeHtml(agent.name)}" />
           <div>
-            <h2>${agent.name}</h2>
-            <div>${agent.villageName ? `${agent.villageName} · ${agent.title}` : agent.title}</div>
+            <h2>${escapeHtml(agent.name)}</h2>
+            <div>${escapeHtml(agent.villageName ? `${agent.villageName} · ${agent.title}` : agent.title)}</div>
           </div>
         </div>
         ${
@@ -272,7 +273,7 @@ export class Hud {
           ${history
             .map(
               (h) =>
-                `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${h.who}:</strong> ${escapeHtml(h.text)}${
+                `<div class="bubble ${h.who === "Alex" ? "me" : ""}"><strong>${escapeHtml(h.who)}:</strong> ${escapeHtml(h.text)}${
                   h.model ? `<div class="model-line">Model: ${escapeHtml(h.model)}</div>` : ""
                 }</div>`,
             )

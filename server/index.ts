@@ -4,6 +4,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createServer as createViteServer } from "vite";
 import { sql } from "./db";
+import { getIdentity } from "../cursor/identity";
+import {
+  decodeAgentSlug,
+  isAllowedAgentSlug,
+  readAllowedAgentFile,
+  resolveContainedPath,
+  writeAllowedAgentMemory,
+} from "../src/shared/agentsafe";
 import { DIRECTORS, ALL_SEEDED_AGENTS } from "../src/shared/org";
 import { routeTask } from "../src/shared/routing";
 import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
@@ -22,9 +30,10 @@ function approvalAction(action: GuardedAction): ApprovalRecord["action"] | null 
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
-const AGENTS_DIR = path.join(ROOT, "agents");
-const DATA_DIR = path.join(ROOT, "data");
-const RUNTIME = path.join(DATA_DIR, "runtime.json");
+const AGENTS_DIR = path.resolve(ROOT, "agents");
+const DATA_DIR = path.resolve(ROOT, "data");
+const RUNTIME = resolveContainedPath(DATA_DIR, "runtime.json")!;
+const DIST_DIR = path.resolve(ROOT, "dist");
 const PORT = Number(process.env.PORT || 5173);
 const isProd = process.env.NODE_ENV === "production";
 
@@ -106,19 +115,18 @@ async function saveRuntime(rt: Runtime): Promise<void> {
 }
 
 async function readAgent(slug: string): Promise<{ persona: string; memory: string }> {
-  const dir = path.join(AGENTS_DIR, slug);
-  const personaPath = path.join(dir, "persona.md");
-  const memoryPath = path.join(dir, "memory.md");
-  const persona = fs.existsSync(personaPath) ? fs.readFileSync(personaPath, "utf8") : "";
+  if (!isAllowedAgentSlug(slug)) return { persona: "", memory: "" };
+  const persona = readAllowedAgentFile(AGENTS_DIR, slug, "persona.md") ?? "";
   const rows = await sql<{ body: string }>("select body from agent_memory where slug = $1", [slug]);
-  const fileMemory = fs.existsSync(memoryPath) ? fs.readFileSync(memoryPath, "utf8") : "";
+  const fileMemory = readAllowedAgentFile(AGENTS_DIR, slug, "memory.md") ?? "";
   return {
     persona,
     memory: rows[0]?.body ?? fileMemory,
   };
 }
 
-async function appendMemory(slug: string, note: string): Promise<void> {
+async function appendMemory(slug: string, note: string): Promise<boolean> {
+  if (!isAllowedAgentSlug(slug)) return false;
   const current = await readAgent(slug);
   const stamp = new Date().toISOString();
   const body = `${current.memory}\n- ${stamp}: ${note}\n`;
@@ -129,10 +137,9 @@ async function appendMemory(slug: string, note: string): Promise<void> {
     [slug, body],
   );
   if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
-    const dir = path.join(AGENTS_DIR, slug);
-    fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(path.join(dir, "memory.md"), body);
+    return writeAllowedAgentMemory(AGENTS_DIR, slug, body);
   }
+  return true;
 }
 
 function llmConfig(): { enabled: boolean; provider: string; base?: string; key?: string; model?: string } {
@@ -281,11 +288,53 @@ function json(res: http.ServerResponse, status: number, body: unknown): void {
   res.end(JSON.stringify(body));
 }
 
+const MAX_BODY_BYTES = 16_384;
+const MAX_TEXT = 2_000;
+const llmHits = new Map<string, number[]>();
+
+function clientKey(req: http.IncomingMessage): string {
+  return String(req.socket.remoteAddress || "local");
+}
+
+function allowLlmCall(req: http.IncomingMessage): boolean {
+  const now = Date.now();
+  const key = clientKey(req);
+  const recent = (llmHits.get(key) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= 20) {
+    llmHits.set(key, recent);
+    return false;
+  }
+  recent.push(now);
+  llmHits.set(key, recent);
+  return true;
+}
+
+async function requireViewer(req: http.IncomingMessage, res: http.ServerResponse): Promise<boolean> {
+  const identity = await getIdentity(req);
+  if (!identity.verified) {
+    json(res, 401, { error: "Sign in required" });
+    return false;
+  }
+  return true;
+}
+
 async function readBody(req: http.IncomingMessage): Promise<any> {
   const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+  let size = 0;
+  for await (const chunk of req) {
+    const buf = chunk as Buffer;
+    size += buf.length;
+    if (size > MAX_BODY_BYTES) {
+      throw new Error("Request body too large");
+    }
+    chunks.push(buf);
+  }
   if (!chunks.length) return {};
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+function clip(text: string, max = MAX_TEXT): string {
+  return text.trim().slice(0, max);
 }
 
 async function agentList() {
@@ -324,7 +373,12 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
 
     if (req.method === "POST" && url.pathname === "/api/tasks") {
       const body = await readBody(req);
-      const text = String(body.text || "").trim();
+      if (!(await requireViewer(req, res))) return true;
+      if (!allowLlmCall(req)) {
+        json(res, 429, { error: "Too many village requests. Wait a minute and try again." });
+        return true;
+      }
+      const text = clip(String(body.text || ""));
       if (!text) {
         json(res, 400, { error: "Task text required" });
         return true;
@@ -363,6 +417,11 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
 
     const complete = url.pathname.match(/^\/api\/tasks\/([^/]+)\/complete$/);
     if (req.method === "POST" && complete) {
+      if (!(await requireViewer(req, res))) return true;
+      if (!allowLlmCall(req)) {
+        json(res, 429, { error: "Too many village requests. Wait a minute and try again." });
+        return true;
+      }
       const task = rt.tasks.find((t) => t.id === complete[1]);
       if (!task) {
         json(res, 404, { error: "Task not found" });
@@ -377,14 +436,24 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     if (req.method === "POST" && url.pathname === "/api/chat") {
+      if (!(await requireViewer(req, res))) return true;
+      if (!allowLlmCall(req)) {
+        json(res, 429, { error: "Too many village requests. Wait a minute and try again." });
+        return true;
+      }
       const body = await readBody(req);
-      const agentId = String(body.agentId || "");
-      const message = String(body.message || "");
+      const agentId = clip(String(body.agentId || ""), 80);
+      const message = clip(String(body.message || ""));
       const seeded = ALL_SEEDED_AGENTS.find((a) => a.id === agentId);
       const hired = rt.hired.find((h) => h.id === agentId);
       const name = seeded?.name || hired?.name || "Villager";
       const slug = seeded?.slug || hired?.slug || "grok-bot";
-      const files = await readAgent(slug === "alex" ? "grok-bot" : slug);
+      const safeSlug = slug === "alex" ? "grok-bot" : slug;
+      if (!isAllowedAgentSlug(safeSlug)) {
+        json(res, 400, { error: "Unknown agent" });
+        return true;
+      }
+      const files = await readAgent(safeSlug);
       const llm = await llmComplete(
         `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
         message,
@@ -410,8 +479,18 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
 
     const mem = url.pathname.match(/^\/api\/agents\/([^/]+)\/memory$/);
     if (req.method === "POST" && mem) {
+      if (!(await requireViewer(req, res))) return true;
+      const slug = decodeAgentSlug(mem[1]);
+      if (!slug || !isAllowedAgentSlug(slug)) {
+        json(res, 400, { error: "Unknown agent" });
+        return true;
+      }
       const body = await readBody(req);
-      await appendMemory(mem[1], String(body.note || ""));
+      const wrote = await appendMemory(slug, clip(String(body.note || "")));
+      if (!wrote) {
+        json(res, 400, { error: "Unknown agent" });
+        return true;
+      }
       json(res, 200, { ok: true });
       return true;
     }
@@ -428,13 +507,14 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     if (req.method === "POST" && url.pathname === "/api/approvals") {
+      if (!(await requireViewer(req, res))) return true;
       const body = await readBody(req);
       const action = body.action as ApprovalRecord["action"];
       const decision = evaluateGuardrail({ action, approved: false, detail: body.detail });
       const approval: ApprovalRecord = {
         id: `appr-${Date.now()}`,
         action,
-        detail: String(body.detail || ""),
+        detail: clip(String(body.detail || "")),
         status: "pending",
         createdAt: new Date().toISOString(),
       };
@@ -446,6 +526,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
 
     const appr = url.pathname.match(/^\/api\/approvals\/([^/]+)$/);
     if (req.method === "POST" && appr) {
+      if (!(await requireViewer(req, res))) return true;
       const body = await readBody(req);
       const item = rt.approvals.find((a) => a.id === appr[1]);
       if (!item) {
@@ -459,8 +540,9 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
     }
 
     if (req.method === "POST" && url.pathname === "/api/hire") {
+      if (!(await requireViewer(req, res))) return true;
       const body = await readBody(req);
-      const decision = evaluateGuardrail({ action: "hire", approved: Boolean(body.approved) });
+      const decision = evaluateGuardrail({ action: "hire", approved: true });
       if (!decision.allowed) {
         json(res, 403, { error: decision.message, decision });
         return true;
@@ -472,7 +554,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       }
       const worker = {
         id: `hire-${Date.now()}`,
-        name: String(body.name || "New Worker"),
+        name: clip(String(body.name || "New Worker"), 40) || "New Worker",
         directorId: director.id,
         slug: director.slug,
       };
@@ -510,15 +592,29 @@ async function main(): Promise<void> {
       });
       return;
     }
-    const dist = path.join(ROOT, "dist");
-    const urlPath = decodeURIComponent((req.url || "/").split("?")[0]);
-    let file = path.join(dist, urlPath === "/" ? "index.html" : urlPath);
-    if (!file.startsWith(dist)) {
+    let urlPath = "/";
+    try {
+      urlPath = decodeURIComponent((req.url || "/").split("?")[0] || "/");
+    } catch {
+      res.statusCode = 400;
+      res.end("Bad request");
+      return;
+    }
+    const relative = urlPath === "/" ? "index.html" : urlPath.replace(/^\/+/, "");
+    let file = resolveContainedPath(DIST_DIR, relative);
+    if (!file) {
       res.statusCode = 403;
       res.end("Forbidden");
       return;
     }
-    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) file = path.join(dist, "index.html");
+    if (!fs.existsSync(file) || fs.statSync(file).isDirectory()) {
+      file = resolveContainedPath(DIST_DIR, "index.html");
+    }
+    if (!file) {
+      res.statusCode = 404;
+      res.end("Not found");
+      return;
+    }
     const ext = path.extname(file);
     const types: Record<string, string> = {
       ".html": "text/html",

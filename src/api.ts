@@ -95,7 +95,7 @@ export const api = {
   hire: (directorId: string, name: string) =>
     json<{ worker: { id: string; name: string; directorId: string; slug: string } }>("/api/hire", {
       method: "POST",
-      body: JSON.stringify({ directorId, name, approved: true }),
+      body: JSON.stringify({ directorId, name }),
     }),
   guard: (action: "email_send" | "spend" | "publish", detail: string) =>
     json<{ title: string; message: string; allowed: boolean }>("/api/guard", {
