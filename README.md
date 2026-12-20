@@ -1,6 +1,6 @@
 # My Agent Village
 
-A playable, local-first top-down 16-bit SNES / pixel-RPG village for Alex's AI agents. You are the Chief Human Officer. Atlas, your Chief of Staff, follows you, phones the right director, and brings finished work back for review.
+A playable, local-first top-down 16-bit SNES / pixel-RPG village for Alex's AI agents. You are the Chief Human Officer. Grok Bot, your Chief of Staff, follows you, phones the right director, and brings finished work back for review.
 
 The village follows Tristen O'Brien's 7-step Agent Village blueprint: world, chief of staff, directors, movement, real jobs, talking and meetings, and human guardrails.
 
@@ -45,8 +45,8 @@ Never commit keys. The server reads them from the environment only.
 | Walk into a door and press Up, or click the door | Enter |
 | Walk to the interior door and press Down | Leave |
 | T or click a villager | Portrait chat |
-| Double-tap M or Summon Atlas | Call the Chief of Staff |
-| Ask Atlas to fetch / bring a director | That director runs over |
+| Double-tap M or Summon Grok Bot | Call the Chief of Staff |
+| Ask Grok Bot to fetch / bring a director | That director runs over |
 | To-do | Delegate a plain-English task |
 | Call meeting | Seat all 6 directors in Town Hall |
 | Hire / Org | Org chart, help requests, interviews |
@@ -56,13 +56,13 @@ Never commit keys. The server reads them from the environment only.
 
 Central Town Square with an animated fountain, lanterns, trees, and cobble paths to every front door:
 
-1. **Town Hall** — north center, long meeting table, Alex's head chair, 6 director seats
-2. **Project Zeus** — livestream studio, ring light, holographic CRT sign
-3. **Gadget Grove** — Shopify tech storefront, neon awning, crates
-4. **KDP / Canva Ebooks** — publishing studio, open book and easel
-5. **Research** — observatory / library, telescope dome
-6. **Play Store Games** — arcade studio, gamepad marquee
-7. **Marketing** — broadcast and growth studio, satellite dish
+1. **Town Hall** — north center, long meeting table, Alex's head chair, 6 director seats. Grok Bot works here as Chief of Staff.
+2. **Project Zeus** — ChatGPT, AI livestream host, TikTok/YouTube scripts and live show ops
+3. **Gadget Grove** — Meta AI, Shopify dropshipping, social commerce, Facebook/Instagram product angles
+4. **KDP / Canva Ebooks** — Gemini + Canva, illustrated ebooks and recipe books
+5. **Research** — Perplexity, cited live web, niche, and market research
+6. **Play Store Games** — Claude, mobile game design, code, and Play Store prep
+7. **Marketing** — Zeely, paid ad creatives, campaigns, and growth
 
 Each director has a real folder:
 
@@ -75,7 +75,19 @@ Completed tasks append takeaways to that director's `memory.md`.
 
 ## Org chart
 
-Alex → Atlas → 6 directors → yellow-vest workers (one starter worker per director). Directors can request help. Alex interviews a candidate in Town Hall and, on hire, a new yellow-vest worker appears in that building.
+Alex → Grok Bot → 6 directors → yellow-vest workers (one starter worker per director).
+
+| House | AI brain | Village identity |
+| --- | --- | --- |
+| Chief of Staff | Grok Bot | Follows Alex and routes work |
+| Project Zeus | ChatGPT | Lumen Vale |
+| Gadget Grove | Meta AI | Bolt Harlow |
+| KDP / Canva Ebooks | Gemini + Canva | Quill Meridian |
+| Research | Perplexity | Nova Ellison |
+| Play Store Games | Claude | Pixel Rowan |
+| Marketing | Zeely | Echo Brandt |
+
+Directors can request help. Alex interviews a candidate in Town Hall and, on hire, a new yellow-vest worker appears in that building.
 
 ## Guardrails
 
@@ -93,7 +105,7 @@ Blocked actions show **Blocked — Human Approval Required** and land in the App
 - **Vite + TypeScript + HTML5 Canvas** client: town map, interiors, 12-pose chibi sprites, A* pathfinding, HUD
 - **Local Node server** (`server/index.ts`): reads and writes agent markdown, tasks, approvals, and optional LLM calls
 - **Shared logic** (`src/shared/`): map, walkability mask, pathfinding, task routing, guardrails
-- **Tests** (`tests/`): paths from the square to all 7 doors, routing, and guardrails
+- **Tests** (`tests/`): paths from the square to all 7 doors, routing, guardrails, and the official AI roster
 
 ```bash
 npm test

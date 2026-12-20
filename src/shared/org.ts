@@ -13,6 +13,9 @@ export interface AgentDef {
   id: string;
   slug: string;
   name: string;
+  villageName?: string;
+  aiBrain?: string;
+  shortLabel: string;
   title: string;
   role: Role;
   buildingId: BuildingId | null;
@@ -33,6 +36,7 @@ export const ALEX: AgentDef = {
   id: "alex",
   slug: "alex",
   name: "Alex",
+  shortLabel: "Alex",
   title: "Chief Human Officer",
   role: "cho",
   buildingId: null,
@@ -49,10 +53,12 @@ export const ALEX: AgentDef = {
   accessory: "none",
 };
 
-export const ATLAS: AgentDef = {
-  id: "atlas",
-  slug: "atlas",
-  name: "Atlas",
+export const GROK_BOT: AgentDef = {
+  id: "grok-bot",
+  slug: "grok-bot",
+  name: "Grok Bot",
+  aiBrain: "Grok Bot",
+  shortLabel: "Grok Bot",
   title: "Chief of Staff",
   role: "cos",
   buildingId: "town-hall",
@@ -73,12 +79,16 @@ export const DIRECTORS: AgentDef[] = [
   {
     id: "lumen",
     slug: "project-zeus",
-    name: "Lumen Vale",
-    title: "Director, Project Zeus",
+    name: "ChatGPT",
+    villageName: "Lumen Vale",
+    aiBrain: "ChatGPT",
+    shortLabel: "ChatGPT",
+    title: "ChatGPT · Director, Project Zeus",
     role: "director",
     buildingId: "project-zeus",
     directorId: "lumen",
-    personality: "Bright, camera-ready, and obsessed with live energy. Turns ideas into livestream rundowns.",
+    personality:
+      "AI livestream host. Writes TikTok and YouTube scripts and runs live show ops for Project Zeus.",
     palette: {
       skin: "#f0c2a0",
       hair: "#f2d36b",
@@ -92,12 +102,16 @@ export const DIRECTORS: AgentDef[] = [
   {
     id: "bolt",
     slug: "gadget-grove",
-    name: "Bolt Harlow",
-    title: "Director, Gadget Grove",
+    name: "Meta AI",
+    villageName: "Bolt Harlow",
+    aiBrain: "Meta AI",
+    shortLabel: "Meta AI",
+    title: "Meta AI · Director, Gadget Grove",
     role: "director",
     buildingId: "gadget-grove",
     directorId: "bolt",
-    personality: "Practical merchant with a sharp eye for Shopify listings, gadgets, and fulfillment.",
+    personality:
+      "Runs the Shopify dropshipping store, social commerce, and Facebook/Instagram product angles.",
     palette: {
       skin: "#c98a5a",
       hair: "#3a2416",
@@ -111,12 +125,16 @@ export const DIRECTORS: AgentDef[] = [
   {
     id: "quill",
     slug: "kdp-ebooks",
-    name: "Quill Meridian",
-    title: "Director, KDP / Canva Ebooks",
+    name: "Gemini + Canva",
+    villageName: "Quill Meridian",
+    aiBrain: "Gemini + Canva",
+    shortLabel: "Gemini",
+    title: "Gemini + Canva · Director, KDP / Canva Ebooks",
     role: "director",
     buildingId: "kdp-ebooks",
     directorId: "quill",
-    personality: "Patient publisher who thinks in chapters, covers, and clean Canva layouts.",
+    personality:
+      "Makes illustrated ebooks and recipe books: Gemini writes concepts, Canva handles layouts and covers.",
     palette: {
       skin: "#e8b892",
       hair: "#6b3a2a",
@@ -130,12 +148,15 @@ export const DIRECTORS: AgentDef[] = [
   {
     id: "nova",
     slug: "research",
-    name: "Nova Ellison",
-    title: "Director, Research",
+    name: "Perplexity",
+    villageName: "Nova Ellison",
+    aiBrain: "Perplexity",
+    shortLabel: "Perplexity",
+    title: "Perplexity · Director, Research",
     role: "director",
     buildingId: "research",
     directorId: "nova",
-    personality: "Curious observatory mind. Collects sources, compares claims, and writes tight briefs.",
+    personality: "Cited live web, niche, and market research from the observatory.",
     palette: {
       skin: "#d7a882",
       hair: "#d8dde8",
@@ -149,12 +170,15 @@ export const DIRECTORS: AgentDef[] = [
   {
     id: "pixel",
     slug: "play-store",
-    name: "Pixel Rowan",
-    title: "Director, Play Store Games",
+    name: "Claude",
+    villageName: "Pixel Rowan",
+    aiBrain: "Claude",
+    shortLabel: "Claude",
+    title: "Claude · Director, Play Store Games",
     role: "director",
     buildingId: "play-store",
     directorId: "pixel",
-    personality: "Playful studio lead who talks in loops, juice, and store-page screenshots.",
+    personality: "Mobile game design, code, and Play Store prep for the arcade studio.",
     palette: {
       skin: "#f2c7a4",
       hair: "#3d6ad6",
@@ -168,12 +192,15 @@ export const DIRECTORS: AgentDef[] = [
   {
     id: "echo",
     slug: "marketing",
-    name: "Echo Brandt",
-    title: "Director, Marketing",
+    name: "Zeely",
+    villageName: "Echo Brandt",
+    aiBrain: "Zeely",
+    shortLabel: "Zeely",
+    title: "Zeely · Director, Marketing",
     role: "director",
     buildingId: "marketing",
     directorId: "echo",
-    personality: "Broadcast-minded growth lead. Drafts campaigns, never posts live without Alex.",
+    personality: "Paid ad creatives, campaigns, and growth. Alex already has Zeely.",
     palette: {
       skin: "#c6865a",
       hair: "#1f1a18",
@@ -193,7 +220,8 @@ export const STARTER_WORKERS: AgentDef[] = DIRECTORS.map((d, i) => {
     id: `worker-${d.slug}`,
     slug: d.slug,
     name: names[i],
-    title: `Worker, ${d.title.replace("Director, ", "")}`,
+    shortLabel: names[i],
+    title: `Worker, ${d.title.replace(/^.*?Director, /, "")}`,
     role: "worker" as const,
     buildingId: d.buildingId,
     directorId: d.id,
@@ -210,7 +238,7 @@ export const STARTER_WORKERS: AgentDef[] = DIRECTORS.map((d, i) => {
   };
 });
 
-export const ALL_SEEDED_AGENTS: AgentDef[] = [ALEX, ATLAS, ...DIRECTORS, ...STARTER_WORKERS];
+export const ALL_SEEDED_AGENTS: AgentDef[] = [ALEX, GROK_BOT, ...DIRECTORS, ...STARTER_WORKERS];
 
 export function directorBySlug(slug: string): AgentDef | undefined {
   return DIRECTORS.find((d) => d.slug === slug);
@@ -218,4 +246,8 @@ export function directorBySlug(slug: string): AgentDef | undefined {
 
 export function directorById(id: string): AgentDef | undefined {
   return DIRECTORS.find((d) => d.id === id);
+}
+
+export function directorDisplayName(director: AgentDef): string {
+  return director.aiBrain ? `${director.aiBrain} (${director.villageName ?? director.name})` : director.name;
 }

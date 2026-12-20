@@ -1,4 +1,4 @@
-import { DIRECTORS, ATLAS, ALEX, STARTER_WORKERS, type AgentDef } from "./shared/org";
+import { DIRECTORS, GROK_BOT, ALEX, STARTER_WORKERS, type AgentDef } from "./shared/org";
 import type { BuildingId } from "./shared/map";
 import type { ViewId } from "./game/Game";
 import { portraitDataUrl } from "./game/sprites";
@@ -7,12 +7,12 @@ import type { ApprovalRecord, TaskRecord, VillageState } from "./api";
 const TABS: { id: ViewId; label: string }[] = [
   { id: "town", label: "Town" },
   { id: "town-hall", label: "Town Hall" },
-  { id: "project-zeus", label: "Project Zeus" },
-  { id: "gadget-grove", label: "Gadget Grove" },
-  { id: "kdp-ebooks", label: "KDP Ebooks" },
-  { id: "research", label: "Research" },
-  { id: "play-store", label: "Play Store" },
-  { id: "marketing", label: "Marketing" },
+  { id: "project-zeus", label: "Zeus · ChatGPT" },
+  { id: "gadget-grove", label: "Grove · Meta AI" },
+  { id: "kdp-ebooks", label: "KDP · Gemini" },
+  { id: "research", label: "Research · Perplexity" },
+  { id: "play-store", label: "Games · Claude" },
+  { id: "marketing", label: "Marketing · Zeely" },
 ];
 
 export interface UiApi {
@@ -81,7 +81,7 @@ export class Hud {
         <button data-act="hire">Hire / Org</button>
         <button data-act="mask">${this.mask ? "Mask on" : "Mask"}</button>
         <button data-act="approvals">Approvals</button>
-        <button data-act="summon">Summon Atlas</button>
+        <button data-act="summon">Summon Grok Bot</button>
       </div>
     `;
     this.root.querySelectorAll<HTMLButtonElement>("[data-view]").forEach((btn) => {
@@ -124,7 +124,7 @@ export class Hud {
     this.overlay.innerHTML = `
       <div class="panel">
         <h2>Village To-do</h2>
-        <p>Type a plain-English task. Atlas routes it to the matching director.</p>
+        <p>Type a plain-English task. Grok Bot routes it to the matching director.</p>
         <textarea id="task-input" rows="3" placeholder="Example: Draft a Shopify listing for a pocket translator"></textarea>
         <div class="row">
           <button class="primary" id="task-send">Delegate</button>
@@ -156,10 +156,10 @@ export class Hud {
         <h2>Hire / Org Chart</h2>
         <div class="org-list">
           <div class="card"><strong>${ALEX.name}</strong> · ${ALEX.title}</div>
-          <div class="card"><strong>${ATLAS.name}</strong> · ${ATLAS.title}</div>
+          <div class="card"><strong>${GROK_BOT.name}</strong> · ${GROK_BOT.title}</div>
           ${DIRECTORS.map((d) => {
             const workers = [...STARTER_WORKERS.filter((w) => w.directorId === d.id), ...hired.filter((h) => h.directorId === d.id)];
-            return `<div class="card"><strong>${d.name}</strong> · ${d.title}<br>${d.personality}<br>Workers: ${workers
+            return `<div class="card"><strong>${d.aiBrain}</strong> · ${d.villageName}<br>${d.title}<br>${d.personality}<br>Workers: ${workers
               .map((w) => ("name" in w ? w.name : ""))
               .join(", ")}
               <div class="row">
@@ -256,14 +256,14 @@ export class Hud {
           <img src="${portrait}" alt="${agent.name}" />
           <div>
             <h2>${agent.name}</h2>
-            <div>${agent.title}</div>
+            <div>${agent.villageName ? `${agent.villageName} · ${agent.title}` : agent.title}</div>
           </div>
         </div>
         ${
           meeting
             ? `<div class="row">
                 <button data-meet="everyone">Everyone</button>
-                ${DIRECTORS.map((d) => `<button data-meet="${d.id}">${d.name.split(" ")[0]}</button>`).join("")}
+                ${DIRECTORS.map((d) => `<button data-meet="${d.id}">${d.shortLabel}</button>`).join("")}
               </div>`
             : ""
         }
@@ -273,7 +273,7 @@ export class Hud {
         <textarea id="chat-input" rows="2" placeholder="Say something…"></textarea>
         <div class="row">
           <button class="primary" id="chat-send">Send</button>
-          ${agent.role === "cos" ? `<button id="chat-summon-dir">Ask Atlas to fetch…</button>` : ""}
+          ${agent.role === "cos" ? `<button id="chat-summon-dir">Ask Grok Bot to fetch…</button>` : ""}
           <button id="chat-close">Close</button>
         </div>
       </div>

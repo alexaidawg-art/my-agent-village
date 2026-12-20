@@ -11,7 +11,7 @@ import {
 import { findPath, isWalkable, nearestWalkable, type Point, type WalkGrid } from "../shared/pathfinding";
 import {
   ALEX,
-  ATLAS,
+  GROK_BOT,
   DIRECTORS,
   STARTER_WORKERS,
   type AgentDef,
@@ -111,11 +111,11 @@ export class Game {
         busy: false,
         talked: new Set(),
         workTimer: 0,
-        label: agent.name,
+        label: agent.shortLabel,
       });
     };
     add(ALEX, this.map.spawn.x, this.map.spawn.y);
-    add(ATLAS, this.map.spawn.x - 1, this.map.spawn.y);
+    add(GROK_BOT, this.map.spawn.x - 1, this.map.spawn.y);
     for (const d of DIRECTORS) {
       const b = this.map.buildings.find((x) => x.id === d.buildingId)!;
       add(d, b.yardX, b.yardY);
@@ -135,7 +135,7 @@ export class Game {
       if (e.key.toLowerCase() === "t") this.tryTalk();
       if (e.key.toLowerCase() === "m") {
         const now = performance.now();
-        if (now - this.lastM < 400) this.summonAtlas();
+        if (now - this.lastM < 400) this.summonGrokBot();
         this.lastM = now;
       }
       if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(e.key.toLowerCase())) {
@@ -171,8 +171,8 @@ export class Game {
     return this.actors.find((a) => a.id === "alex")!;
   }
 
-  atlas(): Actor {
-    return this.actors.find((a) => a.id === "atlas")!;
+  grokBot(): Actor {
+    return this.actors.find((a) => a.id === "grok-bot")!;
   }
 
   setView(view: ViewId): void {
@@ -185,10 +185,10 @@ export class Game {
       alex.x = this.map.spawn.x;
       alex.y = this.map.spawn.y;
       alex.path = [];
-      this.atlas().scene = "town";
-      this.atlas().x = this.map.spawn.x - 1;
-      this.atlas().y = this.map.spawn.y;
-      this.atlas().path = [];
+      this.grokBot().scene = "town";
+      this.grokBot().x = this.map.spawn.x - 1;
+      this.grokBot().y = this.map.spawn.y;
+      this.grokBot().path = [];
       for (const a of this.actors) {
         if (a.agent.role === "director" || a.agent.role === "worker") {
           const b = this.map.buildings.find((x) => x.id === a.agent.buildingId);
@@ -206,10 +206,10 @@ export class Game {
       alex.x = interior.exit.x;
       alex.y = interior.exit.y;
       alex.path = [];
-      this.atlas().scene = view;
-      this.atlas().x = interior.exit.x - 1;
-      this.atlas().y = interior.exit.y;
-      this.atlas().path = [];
+      this.grokBot().scene = view;
+      this.grokBot().x = interior.exit.x - 1;
+      this.grokBot().y = interior.exit.y;
+      this.grokBot().path = [];
       for (const a of this.actors) {
         if (a.agent.buildingId === view && a.agent.role !== "cho" && a.agent.role !== "cos") {
           a.scene = view;
@@ -221,7 +221,7 @@ export class Game {
     }
     this.hooks.onHint(
       view === "town"
-        ? "WASD / arrows to walk · Shift to run · click to path · T to talk · double-tap M for Atlas"
+        ? "WASD / arrows to walk · Shift to run · click to path · T to talk · double-tap M for Grok Bot"
         : "Walk to the door at the bottom to leave · T to talk",
     );
   }
@@ -256,8 +256,8 @@ export class Game {
         const alex = this.alex();
         alex.x = b.yardX;
         alex.y = b.yardY;
-        this.atlas().x = b.yardX - 1;
-        this.atlas().y = b.yardY;
+        this.grokBot().x = b.yardX - 1;
+        this.grokBot().y = b.yardY;
         return;
       }
     }
@@ -304,10 +304,14 @@ export class Game {
     const res = await api.chat(agentId, message);
     hist.push({ who: res.speaker, text: res.reply });
     this.chatHistory.set(agentId, hist);
-    if (agentId === "atlas") {
+    if (agentId === "grok-bot") {
       const lower = message.toLowerCase();
       const director = DIRECTORS.find(
-        (d) => lower.includes(d.name.toLowerCase()) || lower.includes(d.name.split(" ")[0].toLowerCase()) || lower.includes(d.slug.replace("-", " ")),
+        (d) =>
+          lower.includes(d.name.toLowerCase()) ||
+          lower.includes((d.villageName ?? "").toLowerCase()) ||
+          lower.includes((d.aiBrain ?? "").toLowerCase()) ||
+          lower.includes(d.slug.replace("-", " ")),
       );
       if (director && /(bring|fetch|call|summon|get)/.test(lower)) {
         this.fetchDirector(director.id);
@@ -316,15 +320,15 @@ export class Game {
     return res.reply;
   }
 
-  summonAtlas(): void {
-    const atlas = this.atlas();
+  summonGrokBot(): void {
+    const atlas = this.grokBot();
     const alex = this.alex();
     atlas.scene = alex.scene;
     atlas.pose = "phone";
     const goal = nearestWalkable(this.grid(), { x: Math.round(alex.x) - 1, y: Math.round(alex.y) }) ?? tileOf(alex);
     const path = findPath(this.grid(), tileOf(atlas), goal);
     if (path) atlas.path = path.slice(1);
-    this.hooks.onHint("Atlas is on the way.");
+    this.hooks.onHint("Grok Bot is on the way.");
     setTimeout(() => {
       if (atlas.pose === "phone" && !this.pendingTask) atlas.pose = "walk";
     }, 2500);
@@ -334,7 +338,7 @@ export class Game {
     const director = this.actors.find((a) => a.id === id);
     const alex = this.alex();
     if (!director) return;
-    this.atlas().pose = "phone";
+    this.grokBot().pose = "phone";
     director.scene = alex.scene;
     director.speed = 4.2;
     const goal = nearestWalkable(this.grid(), { x: Math.round(alex.x) + 1, y: Math.round(alex.y) }) ?? tileOf(alex);
@@ -347,10 +351,10 @@ export class Game {
     const created = await api.createTask(text);
     if (created.blocked) this.hooks.onBlocked(created.blocked.title, created.blocked.message);
     this.pendingTask = created.task;
-    const atlas = this.atlas();
+    const atlas = this.grokBot();
     atlas.pose = "phone";
     const director = this.actors.find((a) => a.agent.slug === created.task.slug && a.agent.role === "director");
-    this.hooks.onHint(`Atlas is calling ${created.task.directorName}…`);
+    this.hooks.onHint(`Grok Bot is calling ${created.task.directorName}…`);
     if (director) {
       this.fetchDirector(director.id);
       director.workTimer = 4.5;
@@ -366,7 +370,7 @@ export class Game {
     this.pendingTask = null;
     director.busy = false;
     director.workTimer = 0;
-    this.atlas().pose = "walk";
+    this.grokBot().pose = "walk";
     if (done.deliverable) this.hooks.onDeliverable(done);
     const state = await api.state();
     this.hooks.onState(state);
@@ -383,10 +387,10 @@ export class Game {
     alex.pose = "sit";
     alex.dir = "down";
     alex.path = [];
-    this.atlas().scene = "town-hall";
-    this.atlas().x = 4;
-    this.atlas().y = 12;
-    this.atlas().pose = "walk";
+    this.grokBot().scene = "town-hall";
+    this.grokBot().x = 4;
+    this.grokBot().y = 12;
+    this.grokBot().pose = "walk";
     for (const d of DIRECTORS) {
       const actor = this.actors.find((a) => a.id === d.id)!;
       const seat = interior.seats.find((s) => s.occupant === d.id)!;
@@ -395,7 +399,7 @@ export class Game {
       actor.y = seat.y;
       actor.pose = "sit";
       actor.dir = seat.y < 8 ? "down" : "up";
-      actor.label = d.name.split(" ")[0];
+      actor.label = d.shortLabel;
       actor.path = [];
     }
     this.hooks.onHint("Town Hall meeting. Talk to Everyone, or click a director.");
@@ -456,7 +460,7 @@ export class Game {
 
   update(dt: number, t: number): void {
     this.updateAlex(dt);
-    this.updateAtlas(dt);
+    this.updateGrokBot(dt);
     this.updateNpcs(dt, t);
     this.checkDoors();
     this.updateCamera();
@@ -485,8 +489,8 @@ export class Game {
     }
   }
 
-  updateAtlas(dt: number): void {
-    const atlas = this.atlas();
+  updateGrokBot(dt: number): void {
+    const atlas = this.grokBot();
     const alex = this.alex();
     if (atlas.scene !== alex.scene) {
       atlas.scene = alex.scene;
@@ -682,7 +686,7 @@ export class Game {
         dir: a.dir,
         frame: a.frame,
         pose: a.pose,
-        label: a.agent.name.split(" ")[0],
+        label: a.agent.shortLabel,
       }));
     drawActors(ctx, views, 0, 0);
   }

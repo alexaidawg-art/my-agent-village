@@ -158,12 +158,16 @@ function localDeliverable(task: string, slug: string, directorName: string): Del
       : undefined;
 
   return {
-    title: `${director.title.replace("Director, ", "")} deliverable`,
-    summary: `${directorName} completed a local-mode brief for: "${task}". Finished work is routed back to Alex for review.`,
+    title: `${director.aiBrain ?? directorName} · ${director.title.replace(/^.*?Director, /, "")} deliverable`,
+    summary: `${director.aiBrain ?? directorName} (${director.villageName ?? directorName}) completed a local-mode brief for: "${task}". Finished work is routed back to Alex for review.`,
     sections: [
       {
         heading: "Assignment",
         body: task,
+      },
+      {
+        heading: "AI brain",
+        body: `${director.aiBrain ?? directorName} runs this house${director.villageName ? ` as ${director.villageName}` : ""}.`,
       },
       {
         heading: "Director notes",
@@ -176,11 +180,11 @@ function localDeliverable(task: string, slug: string, directorName: string): Del
             ? "This looks like a live publish. The village drafted the work and stopped for Alex's approval."
             : risk === "spend"
               ? "This looks like a spend. No money or credits move until Alex approves."
-              : "Review the card, then tell Atlas if you want a revision.",
+              : "Review the card, then tell Grok Bot if you want a revision.",
       },
     ],
     takeaways: [
-      `${directorName} owns ${director.slug}.`,
+      `${director.aiBrain ?? directorName} owns ${director.slug}.`,
       "Work stayed inside the village until Alex reviews it.",
       risk ? `Guardrail triggered: ${risk}.` : "No spend, send, or live publish was executed.",
     ],
@@ -311,8 +315,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       const seeded = ALL_SEEDED_AGENTS.find((a) => a.id === agentId);
       const hired = rt.hired.find((h) => h.id === agentId);
       const name = seeded?.name || hired?.name || "Villager";
-      const slug = seeded?.slug || hired?.slug || "atlas";
-      const files = readAgent(slug === "alex" ? "atlas" : slug);
+      const slug = seeded?.slug || hired?.slug || "grok-bot";
+      const files = readAgent(slug === "alex" ? "grok-bot" : slug);
       const llm = await llmComplete(
         `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
         message,
@@ -322,6 +326,8 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
         `${name}: I heard you. "${message}". ${
           seeded?.role === "cos"
             ? "I can route that, fetch a director, or open the to-do list."
+            : seeded?.aiBrain
+            ? `${seeded.personality} I am ${seeded.aiBrain}${seeded.villageName ? `, village name ${seeded.villageName}` : ""}.`
             : seeded?.personality || "I'll note that for the director."
         }`;
       json(res, 200, { reply, speaker: name });

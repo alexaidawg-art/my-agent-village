@@ -23,6 +23,10 @@ const KEYWORDS: Record<string, string[]> = {
     "episode",
     "on camera",
     "show notes",
+    "chatgpt",
+    "tiktok",
+    "youtube script",
+    "live show",
   ],
   "gadget-grove": [
     "shopify",
@@ -38,6 +42,12 @@ const KEYWORDS: Record<string, string[]> = {
     "checkout",
     "tech store",
     "gadget grove",
+    "meta ai",
+    "dropshipping",
+    "drop shipping",
+    "facebook",
+    "instagram",
+    "social commerce",
   ],
   "kdp-ebooks": [
     "kdp",
@@ -52,6 +62,10 @@ const KEYWORDS: Record<string, string[]> = {
     "book cover",
     "lead magnet",
     "amazon kdp",
+    "gemini",
+    "recipe book",
+    "illustrated ebook",
+    "canva layout",
   ],
   research: [
     "research",
@@ -65,6 +79,10 @@ const KEYWORDS: Record<string, string[]> = {
     "fact check",
     "market scan",
     "whitepaper",
+    "perplexity",
+    "cited",
+    "live web",
+    "niche research",
   ],
   "play-store": [
     "play store",
@@ -78,6 +96,9 @@ const KEYWORDS: Record<string, string[]> = {
     "pixel game",
     "gameplay",
     "unity",
+    "claude",
+    "play store prep",
+    "game code",
   ],
   marketing: [
     "marketing",
@@ -93,6 +114,10 @@ const KEYWORDS: Record<string, string[]> = {
     "brand",
     "promo",
     "audience",
+    "zeely",
+    "paid ad",
+    "ad creative",
+    "ad creatives",
   ],
 };
 
@@ -115,7 +140,12 @@ export function routeTask(task: string): RouteResult {
         if (!hit) hit = word;
       }
     }
-    if (hay.includes(director.name.toLowerCase()) || hay.includes(director.slug.replace("-", " "))) {
+    if (
+      hay.includes(director.name.toLowerCase()) ||
+      hay.includes((director.aiBrain ?? "").toLowerCase()) ||
+      hay.includes((director.villageName ?? "").toLowerCase()) ||
+      hay.includes(director.slug.replace("-", " "))
+    ) {
       score += 5;
       hit = hit || director.name;
     }
@@ -137,7 +167,7 @@ export function routeTask(task: string): RouteResult {
     reason:
       best && best.score > 0
         ? `Matched "${best.hit}" to ${chosen.title}.`
-        : `No strong project keyword found, so Atlas routed this to ${chosen.name} in Research for a first brief.`,
+        : `No strong project keyword found, so Grok Bot routed this to ${chosen.name} in Research for a first brief.`,
     score: best?.score ?? 0,
   };
 }

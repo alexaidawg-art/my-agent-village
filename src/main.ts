@@ -24,7 +24,7 @@ hud = new Hud({
     game.startMeeting();
     hud.setView("town-hall");
     hud.openChat(
-      { id: "everyone", slug: "town-hall", name: "Everyone", title: "Town Hall meeting", role: "director", buildingId: "town-hall", directorId: null, personality: "", palette: DIRECTORS[0].palette, accessory: "none" },
+      { id: "everyone", slug: "town-hall", name: "Everyone", shortLabel: "Everyone", title: "Town Hall meeting", role: "director", buildingId: "town-hall", directorId: null, personality: "", palette: DIRECTORS[0].palette, accessory: "none" },
       [],
       true,
     );
@@ -46,7 +46,7 @@ hud = new Hud({
       }
       const history = replies.map((text) => ({ who: "Director", text }));
       hud.openChat(
-        { id: "everyone", slug: "town-hall", name: "Everyone", title: "Town Hall meeting", role: "director", buildingId: "town-hall", directorId: null, personality: "", palette: DIRECTORS[0].palette, accessory: "none" },
+        { id: "everyone", slug: "town-hall", name: "Everyone", shortLabel: "Everyone", title: "Town Hall meeting", role: "director", buildingId: "town-hall", directorId: null, personality: "", palette: DIRECTORS[0].palette, accessory: "none" },
         [{ who: "Alex", text: message }, ...history],
         true,
       );
@@ -59,7 +59,7 @@ hud = new Hud({
     hud.openChat(agent, game.chatHistory.get(agentId) ?? [], meetingChat);
     return reply;
   },
-  summon: () => game.summonAtlas(),
+  summon: () => game.summonGrokBot(),
   hire: async (directorId: string, name: string) => {
     const director = DIRECTORS.find((d) => d.id === directorId)!;
     const res = await api.hire(directorId, name);
@@ -67,7 +67,8 @@ hud = new Hud({
       id: res.worker.id,
       slug: director.slug,
       name,
-      title: `Worker, ${director.title.replace("Director, ", "")}`,
+      shortLabel: name,
+      title: `Worker, ${director.title.replace(/^.*?Director, /, "")}`,
       role: "worker",
       buildingId: director.buildingId,
       directorId,
@@ -109,7 +110,7 @@ game = new Game(canvas, {
   onView: (view) => hud.setView(view),
 });
 
-hud.setHint("WASD / arrows to walk · Shift to run · click to path · T to talk · double-tap M for Atlas");
+hud.setHint("WASD / arrows to walk · Shift to run · click to path · T to talk · double-tap M for Grok Bot");
 game.start();
 
 api
