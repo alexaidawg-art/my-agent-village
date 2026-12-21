@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server/index.ts",
-    "start": "npm run build && NODE_ENV=production tsx server/index.ts",
+    "start": "NODE_ENV=production tsx server/index.ts",
     "serve": "NODE_ENV=production tsx server/index.ts",
     "build": "tsc --noEmit && vite build && node scripts/migrate.mjs",
     "typecheck": "tsc --noEmit",
