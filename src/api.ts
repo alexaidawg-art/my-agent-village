@@ -92,16 +92,40 @@ function requestHeaders(): Record<string, string> {
   return headers;
 }
 
-async function json<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...init,
-    headers: { ...requestHeaders(), ...(init?.headers ?? {}) },
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    throw new Error(err.error || res.statusText);
+const REQUEST_TIMEOUT_MS = 30_000;
+
+async function readJsonBody(res: Response): Promise<Record<string, unknown>> {
+  const raw = await res.text();
+  if (!raw.trim()) return {};
+  try {
+    return JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    throw new Error(res.ok ? "The village returned an unreadable reply." : `Village request failed (HTTP ${res.status}).`);
   }
-  return res.json() as Promise<T>;
+}
+
+async function json<T>(url: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      ...init,
+      headers: { ...requestHeaders(), ...(init?.headers ?? {}) },
+      signal: controller.signal,
+    });
+    const body = await readJsonBody(res);
+    if (!res.ok) {
+      throw new Error(String(body.error || res.statusText || `HTTP ${res.status}`));
+    }
+    return body as T;
+  } catch (err) {
+    if (err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message))) {
+      throw new Error("The village timed out waiting for a reply.");
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export const api = {

@@ -301,7 +301,25 @@ export class Game {
   async sendChat(agentId: string, message: string): Promise<ChatReply> {
     const hist = this.chatHistory.get(agentId) ?? [];
     hist.push({ who: "Alex", text: message });
-    const res = await api.chat(agentId, message);
+    const speaker =
+      agentId === "everyone"
+        ? "Everyone"
+        : this.actors.find((a) => a.id === agentId)?.agent.name || DIRECTORS.find((d) => d.id === agentId)?.name || "Grok Bot";
+    hist.push({ who: speaker, text: `${speaker} is thinking...` });
+    this.chatHistory.set(agentId, hist);
+    let res: ChatReply;
+    try {
+      res = await api.chat(agentId, message);
+    } catch (err) {
+      hist.pop();
+      hist.push({
+        who: speaker,
+        text: err instanceof Error ? err.message : "No reply yet.",
+      });
+      this.chatHistory.set(agentId, hist);
+      throw err;
+    }
+    hist.pop();
     hist.push({ who: res.speaker, text: res.reply, model: res.badge || res.model });
     this.chatHistory.set(agentId, hist);
     if (agentId === "grok-bot") {

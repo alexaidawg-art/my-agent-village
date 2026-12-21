@@ -21,6 +21,8 @@ import {
   withFallbackNotice,
 } from "../src/shared/delegation";
 import { routeTask } from "../src/shared/routing";
+import { localAwareReply, nextTaskBrief, recommendedNextTask, wantsToStartNext } from "../src/shared/nexttask";
+import { safeMkdir, safeReadFile, safeWriteFile } from "../src/shared/persist";
 import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
 import {
   allAgentModels,
@@ -111,39 +113,72 @@ interface Runtime {
   hired: { id: string; name: string; directorId: string; slug: string }[];
 }
 
+const memoryRuntime: { current: Runtime | null } = { current: null };
+const memoryAgents = new Map<string, string>();
+
 function ensureDirs(): void {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.mkdirSync(AGENTS_DIR, { recursive: true });
+  safeMkdir(DATA_DIR);
+  safeMkdir(AGENTS_DIR);
 }
 
 async function loadRuntime(): Promise<Runtime> {
   ensureDirs();
-  const rows = await sql<{ payload: Runtime }>("select payload from village_state where id = $1", ["main"]);
-  if (rows[0]?.payload) return rows[0].payload;
-  if (fs.existsSync(RUNTIME)) return JSON.parse(fs.readFileSync(RUNTIME, "utf8")) as Runtime;
-  return { tasks: [], approvals: [], hired: [] };
+  try {
+    const rows = await sql<{ payload: Runtime }>("select payload from village_state where id = $1", ["main"]);
+    if (rows[0]?.payload) {
+      memoryRuntime.current = rows[0].payload;
+      return rows[0].payload;
+    }
+  } catch {
+    if (memoryRuntime.current) return memoryRuntime.current;
+  }
+  const disk = safeReadFile(RUNTIME);
+  if (disk) {
+    try {
+      const parsed = JSON.parse(disk) as Runtime;
+      memoryRuntime.current = parsed;
+      return parsed;
+    } catch {
+      // Ignore a corrupt local snapshot and keep the village usable.
+    }
+  }
+  memoryRuntime.current ??= { tasks: [], approvals: [], hired: [] };
+  return memoryRuntime.current;
 }
 
 async function saveRuntime(rt: Runtime): Promise<void> {
-  await sql(
-    `insert into village_state (id, payload, updated_at)
-     values ($1, $2::jsonb, now())
-     on conflict (id) do update set payload = excluded.payload, updated_at = now()`,
-    ["main", JSON.stringify(rt)],
-  );
+  memoryRuntime.current = rt;
+  try {
+    await sql(
+      `insert into village_state (id, payload, updated_at)
+       values ($1, $2::jsonb, now())
+       on conflict (id) do update set payload = excluded.payload, updated_at = now()`,
+      ["main", JSON.stringify(rt)],
+    );
+  } catch {
+    // Keep the in-memory snapshot if the database write fails.
+  }
   if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
-    fs.writeFileSync(RUNTIME, JSON.stringify(rt, null, 2));
+    safeWriteFile(RUNTIME, JSON.stringify(rt, null, 2));
   }
 }
 
 async function readAgent(slug: string): Promise<{ persona: string; memory: string }> {
   if (!isAllowedAgentSlug(slug)) return { persona: "", memory: "" };
   const persona = readAllowedAgentFile(AGENTS_DIR, slug, "persona.md") ?? "";
-  const rows = await sql<{ body: string }>("select body from agent_memory where slug = $1", [slug]);
+  try {
+    const rows = await sql<{ body: string }>("select body from agent_memory where slug = $1", [slug]);
+    if (rows[0]?.body) {
+      memoryAgents.set(slug, rows[0].body);
+      return { persona, memory: rows[0].body };
+    }
+  } catch {
+    // Fall through to memory or the persona folder.
+  }
   const fileMemory = readAllowedAgentFile(AGENTS_DIR, slug, "memory.md") ?? "";
   return {
     persona,
-    memory: rows[0]?.body ?? fileMemory,
+    memory: memoryAgents.get(slug) ?? fileMemory,
   };
 }
 
@@ -152,14 +187,19 @@ async function appendMemory(slug: string, note: string): Promise<boolean> {
   const current = await readAgent(slug);
   const stamp = new Date().toISOString();
   const body = `${current.memory}\n- ${stamp}: ${note}\n`;
-  await sql(
-    `insert into agent_memory (slug, body, updated_at)
-     values ($1, $2, now())
-     on conflict (slug) do update set body = excluded.body, updated_at = now()`,
-    [slug, body],
-  );
+  memoryAgents.set(slug, body);
+  try {
+    await sql(
+      `insert into agent_memory (slug, body, updated_at)
+       values ($1, $2, now())
+       on conflict (slug) do update set body = excluded.body, updated_at = now()`,
+      [slug, body],
+    );
+  } catch {
+    // Chat and tasks must still return if persistence is unavailable.
+  }
   if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
-    return writeAllowedAgentMemory(AGENTS_DIR, slug, body);
+    writeAllowedAgentMemory(AGENTS_DIR, slug, body);
   }
   return true;
 }
@@ -362,14 +402,11 @@ async function makeDeliverable(task: string, slug: string, directorName: string,
 function localChatReply(
   message: string,
   seeded: (typeof ALL_SEEDED_AGENTS)[number] | undefined,
+  tasks: Runtime["tasks"],
 ): string {
-  return `I heard you. "${message}". ${
-    seeded?.role === "cos"
-      ? "I can route that, fetch a director, or open the to-do list."
-      : seeded?.aiBrain
-        ? `${seeded.personality} I am ${seeded.aiBrain}${seeded.villageName ? `, village name ${seeded.villageName}` : ""}.`
-        : seeded?.personality || "I'll note that for the director."
-  }`;
+  const slug = seeded?.slug === "alex" || !seeded ? "grok-bot" : seeded.slug;
+  const name = seeded?.name || "Grok Bot";
+  return localAwareReply(message, slug, name, tasks, seeded?.personality || "I'll note that for the director.");
 }
 
 async function runAgentChat(
@@ -392,15 +429,16 @@ async function runAgentChat(
   const slug = seeded?.slug || hired?.slug || "grok-bot";
   const safeSlug = slug === "alex" ? "grok-bot" : slug;
   const files = await readAgent(safeSlug);
+  const brief = nextTaskBrief(safeSlug, name, rt.tasks);
   const llm = await llmComplete(
-    `${files.persona}\nStay in character. Keep replies short. Never send email, spend money, or publish live.`,
-    message,
+    `${files.persona}\n${brief}\nStay in character. Keep replies short. Never send email, spend money, or publish live. Always say what you understood and what task you are ready to start next.`,
+    `${message}\n\nMemory:\n${files.memory}`,
     slug === "alex" ? "grok-bot" : slug,
     requestKey,
   );
   const fallback = Boolean(llm?.fallback);
   const live = Boolean(llm?.text && !fallback);
-  const base = live ? llm!.text! : localChatReply(message, seeded);
+  const base = live ? llm!.text! : localChatReply(message, seeded, rt.tasks);
   const reply = fallback ? withFallbackNotice(base, llm?.fallbackReason) : base;
   const model = live ? llm!.model : "local-village";
   const provider = live ? llm!.provider : "local";
@@ -529,10 +567,10 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
   const url = new URL(req.url || "/", `http://${req.headers.host}`);
   if (!url.pathname.startsWith("/api/")) return false;
   if (!(await requireViewer(req, res))) return true;
-  const rt = await loadRuntime();
   const requestKey = headerOpenRouterKey(req);
 
   try {
+    const rt = await loadRuntime();
     if (req.method === "GET" && url.pathname === "/api/state") {
       if (!(await requireViewer(req, res))) return true;
       const llm = currentLlmStatus(requestKey);
@@ -624,10 +662,7 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
 
       if (agentId === "everyone") {
         const speakers = [GROK_BOT, ...DIRECTORS];
-        const replies = [];
-        for (const speaker of speakers) {
-          replies.push(await runAgentChat(speaker.id, message, rt, requestKey));
-        }
+        const replies = await Promise.all(speakers.map((speaker) => runAgentChat(speaker.id, message, rt, requestKey)));
         json(res, 200, {
           reply: replies.map((r) => `${r.speaker}: ${r.reply}`).join("\n\n"),
           speaker: "Everyone",
@@ -650,8 +685,20 @@ async function handleApi(req: http.IncomingMessage, res: http.ServerResponse): P
       }
 
       const chat = await runAgentChat(agentId, message, rt, requestKey);
-      if (agentId === "grok-bot" && looksLikeTask(message)) {
-        const created = await createVillageTask(rt, message, "auto", requestKey, true);
+      const startNext = agentId === "grok-bot" && wantsToStartNext(message);
+      const taskText = startNext ? recommendedNextTask("grok-bot", rt.tasks) : message;
+      if (agentId === "grok-bot" && (looksLikeTask(message) || startNext)) {
+        let created;
+        try {
+          created = await createVillageTask(rt, taskText, "auto", requestKey, true);
+        } catch (err) {
+          const reason = err instanceof Error ? err.message : "the assignment could not be saved";
+          json(res, 200, {
+            ...chat,
+            reply: `${chat.reply}\n\nI understood the task, but I could not start it yet: ${reason}`,
+          });
+          return true;
+        }
         const directorBit = created.blocked
           ? `${created.blocked.title}. ${created.blocked.message}`
           : `${created.task.directorName} finished the assignment.`;
@@ -779,7 +826,15 @@ async function main(): Promise<void> {
       });
 
   const server = http.createServer(async (req, res) => {
-    if (await handleApi(req, res)) return;
+    try {
+      if (await handleApi(req, res)) return;
+    } catch (err) {
+      if (!res.headersSent) {
+        const message = err instanceof Error ? err.message : "Server error";
+        json(res, 500, { error: redactSecrets(message) });
+      }
+      return;
+    }
     if (vite) {
       vite.middlewares(req, res, () => {
         res.statusCode = 404;

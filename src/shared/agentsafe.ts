@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DIRECTORS } from "./org";
+import { safeMkdir, safeWriteFile } from "./persist";
 
 export const AGENT_SLUG_RE = /^[a-z0-9-]+$/;
 export const ALLOWED_AGENT_SLUGS = new Set(["grok-bot", ...DIRECTORS.map((d) => d.slug)]);
@@ -52,9 +53,8 @@ export function writeAllowedAgentMemory(agentsDir: string, slug: string, body: s
   const dir = resolveAgentDir(agentsDir, slug);
   const file = resolveAgentFile(agentsDir, slug, "memory.md");
   if (!dir || !file) return false;
-  fs.mkdirSync(dir, { recursive: true });
+  if (!safeMkdir(dir)) return false;
   const resolvedDir = path.resolve(dir);
   if (!isInsideRoot(agentsDir, resolvedDir)) return false;
-  fs.writeFileSync(file, body);
-  return true;
+  return safeWriteFile(file, body);
 }

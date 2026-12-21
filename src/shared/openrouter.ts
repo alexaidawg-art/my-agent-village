@@ -126,7 +126,7 @@ export interface OpenRouterFailure {
 
 export type OpenRouterResult = OpenRouterSuccess | OpenRouterFailure;
 
-const OPENROUTER_TIMEOUT_MS = 25_000;
+const OPENROUTER_TIMEOUT_MS = 12_000;
 
 function readableOpenRouterReason(status: number, body: string, key: string): string {
   let detail = "";
@@ -203,14 +203,31 @@ export async function testOpenRouterKey(options: {
   const key = resolveOpenRouterKey(options.apiKey, options.env ?? process.env);
   if (!key) return { ok: false, message: "No OpenRouter key is set." };
   const fetchImpl = options.fetchImpl ?? fetch;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
   try {
     const res = await fetchImpl("https://openrouter.ai/api/v1/auth/key", {
       method: "GET",
       headers: { Authorization: `Bearer ${key}` },
+      signal: controller.signal,
     });
-    if (!res.ok) return { ok: false, message: "OpenRouter rejected this key." };
+    const raw = await res.text();
+    if (!res.ok) {
+      let detail = "";
+      try {
+        const parsed = JSON.parse(raw) as { error?: { message?: string } | string; message?: string };
+        detail = typeof parsed.error === "string" ? parsed.error : parsed.error?.message || parsed.message || "";
+      } catch {
+        detail = raw.slice(0, 180);
+      }
+      const clean = redactSecrets(detail.replace(/\s+/g, " ").trim(), key);
+      return { ok: false, message: clean || `OpenRouter rejected this key (HTTP ${res.status}).` };
+    }
     return { ok: true, message: "OpenRouter connection works." };
-  } catch {
-    return { ok: false, message: "Could not reach OpenRouter." };
+  } catch (err) {
+    const aborted = err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message));
+    return { ok: false, message: aborted ? "OpenRouter connection timed out." : "Could not reach OpenRouter." };
+  } finally {
+    clearTimeout(timer);
   }
 }

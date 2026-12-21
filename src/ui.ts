@@ -48,6 +48,7 @@ export class Hud {
   todoDirector = "auto";
   todoLog: { who: string; text: string; model?: string }[] = [];
   hallLog: { who: string; text: string; model?: string }[] = [];
+  sending = false;
   chatHistory: { who: string; text: string; model?: string }[] = [];
   chatMeeting = false;
 
@@ -269,7 +270,7 @@ export class Hud {
               )
               .join("")}
           </div>
-          <textarea id="task-input" rows="3" placeholder="Example: Draft a Shopify listing for a pocket translator"></textarea>
+          <textarea id="task-input" rows="3" enterkeyhint="send" placeholder="Example: Draft a Shopify listing for a pocket translator"></textarea>
           <div class="row talk-actions">
             <button class="primary enter-btn" id="task-send">Enter</button>
             <button id="panel-close">Close</button>
@@ -291,13 +292,16 @@ export class Hud {
       const input = this.overlay.querySelector<HTMLTextAreaElement>("#task-input")!;
       const picker = this.overlay.querySelector<HTMLSelectElement>("#todo-director");
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || this.sending) return;
+      this.sending = true;
       this.todoDirector = picker?.value || "auto";
       input.value = "";
       this.todoLog.push({ who: "Alex", text });
+      this.todoLog.push({ who: "Grok Bot", text: "Grok Bot is thinking..." });
       this.openTodo();
       try {
         const created = await this.api.delegate(text, this.todoDirector);
+        this.todoLog = this.todoLog.filter((h) => h.text !== "Grok Bot is thinking...");
         if (!created.blocked) {
           this.todoLog.push({
             who: "Grok Bot",
@@ -305,8 +309,10 @@ export class Hud {
           });
         }
       } catch (err) {
+        this.todoLog = this.todoLog.filter((h) => h.text !== "Grok Bot is thinking...");
         this.todoLog.push({ who: "Grok Bot", text: err instanceof Error ? err.message : "Could not send that task." });
       }
+      this.sending = false;
       if (this.sheet === "todo") this.openTodo();
     };
     this.overlay.querySelector("#panel-close")!.addEventListener("click", () => this.closePanels());
@@ -368,7 +374,7 @@ export class Hud {
             )
             .join("")}
         </div>
-        <textarea id="hall-input" rows="2" placeholder="Talk to ${escapeHtml(target.label)}…"></textarea>
+        <textarea id="hall-input" rows="2" enterkeyhint="send" placeholder="Talk to ${escapeHtml(target.label)}…"></textarea>
         <div class="row talk-actions">
           <button class="primary enter-btn" id="hall-send">Enter</button>
           <button id="talk-close">Close</button>
@@ -378,12 +384,15 @@ export class Hud {
     const send = async () => {
       const input = this.overlay.querySelector<HTMLTextAreaElement>("#hall-input")!;
       const text = input.value.trim();
-      if (!text) return;
+      if (!text || this.sending) return;
+      this.sending = true;
       input.value = "";
       this.hallLog.push({ who: "Alex", text });
+      this.hallLog.push({ who: target.label, text: `${target.label} is thinking...` });
       this.openTownHallTalk();
       try {
         const reply = await this.api.sendChat(target.id, text);
+        this.hallLog = this.hallLog.filter((h) => !h.text.endsWith("is thinking..."));
         if (reply.replies?.length) {
           for (const item of reply.replies) {
             this.hallLog.push({ who: item.speaker, text: item.reply, model: item.badge || item.model });
@@ -392,12 +401,15 @@ export class Hud {
           this.hallLog.push({ who: target.label, text: reply.reply, model: reply.badge || reply.model });
         }
         if (reply.delegated?.task.deliverable) {
+          this.sending = false;
           this.showDeliverable(reply.delegated.task, true);
           return;
         }
       } catch (err) {
+        this.hallLog = this.hallLog.filter((h) => !h.text.endsWith("is thinking..."));
         this.hallLog.push({ who: target.label, text: err instanceof Error ? err.message : "No reply yet." });
       }
+      this.sending = false;
       if (this.sheet === "hall" && !this.hallMinimized) this.openTownHallTalk();
     };
     this.overlay.querySelector("#talk-min")!.addEventListener("click", () => {
@@ -550,7 +562,7 @@ export class Hud {
             )
             .join("")}
         </div>
-        <textarea id="chat-input" rows="2" placeholder="Say something…"></textarea>
+        <textarea id="chat-input" rows="2" enterkeyhint="send" placeholder="Say something…"></textarea>
         <div class="row">
           <button class="primary" id="chat-send">Send</button>
           ${agent.role === "cos" ? `<button id="chat-summon-dir">Ask Grok Bot to fetch…</button>` : ""}
@@ -561,17 +573,23 @@ export class Hud {
     const send = async () => {
       const input = this.overlay.querySelector<HTMLTextAreaElement>("#chat-input")!;
       const text = input.value.trim();
-      if (!text || !this.chatAgent) return;
+      if (!text || !this.chatAgent || this.sending) return;
+      this.sending = true;
       input.value = "";
+      const pending = this.api.sendChat(this.chatAgent.id, text);
+      this.openChat(this.chatAgent, this.chatHistory, this.chatMeeting);
       try {
-        const reply = await this.api.sendChat(this.chatAgent.id, text);
+        const reply = await pending;
         if (reply.delegated?.task.deliverable) this.pendingDeliverable = reply.delegated.task;
       } catch (err) {
-        this.chatHistory.push({
-          who: this.chatAgent.name,
-          text: err instanceof Error ? err.message : "No reply yet.",
-        });
+        if (!this.chatHistory.some((h) => h.text === (err instanceof Error ? err.message : "No reply yet."))) {
+          this.chatHistory.push({
+            who: this.chatAgent.name,
+            text: err instanceof Error ? err.message : "No reply yet.",
+          });
+        }
       }
+      this.sending = false;
       if (this.chatAgent) this.openChat(this.chatAgent, this.chatHistory, this.chatMeeting);
     };
     this.overlay.querySelector("#chat-send")!.addEventListener("click", send);
