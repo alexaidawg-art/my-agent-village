@@ -1,15 +1,6 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import { sql } from "./db";
 import { AGENT_SEED } from "./agent-seed";
 import { getIdentity } from "../cursor/identity";
-import {
-  decodeAgentSlug,
-  isAllowedAgentSlug,
-  readAllowedAgentFile,
-  resolveContainedPath,
-  writeAllowedAgentMemory,
-} from "../src/shared/agentsafe";
+import { decodeAgentSlug, isAllowedAgentSlug } from "../src/shared/agentslug";
 import { DIRECTORS, ALL_SEEDED_AGENTS, GROK_BOT } from "../src/shared/org";
 import {
   assignDirector,
@@ -20,7 +11,6 @@ import {
 } from "../src/shared/delegation";
 import { routeTask } from "../src/shared/routing";
 import { localAwareReply, nextTaskBrief, recommendedNextTask, wantsToStartNext } from "../src/shared/nexttask";
-import { safeMkdir, safeReadFile, safeWriteFile } from "../src/shared/persist";
 import { detectRiskyIntent, evaluateGuardrail, type GuardedAction } from "../src/shared/guardrails";
 import {
   allAgentModels,
@@ -38,11 +28,33 @@ function approvalAction(action: GuardedAction): ApprovalRecord["action"] | null 
   return null;
 }
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, "..");
-const AGENTS_DIR = path.resolve(ROOT, "agents");
-const DATA_DIR = path.resolve(ROOT, "data");
-const RUNTIME = resolveContainedPath(DATA_DIR, "runtime.json")!;
+function publishedRuntime(): boolean {
+  return Boolean((process.env.CURSOR_APP_ID ?? "").trim());
+}
+
+async function sql<T = Record<string, unknown>>(text: string, params: unknown[] = []): Promise<T[]> {
+  const db = await import("./db");
+  return db.sql<T>(text, params);
+}
+
+async function localDisk() {
+  if (publishedRuntime()) return null;
+  try {
+    const path = await import("node:path");
+    const persist = await import("../src/shared/persist");
+    const agentsafe = await import("../src/shared/agentsafe");
+    const root = process.cwd();
+    return {
+      agentsDir: path.resolve(root, "agents"),
+      runtimeFile: path.resolve(root, "data", "runtime.json"),
+      dataDir: path.resolve(root, "data"),
+      persist,
+      agentsafe,
+    };
+  } catch {
+    return null;
+  }
+}
 
 interface Deliverable {
   title: string;
@@ -109,13 +121,7 @@ interface Runtime {
 const memoryRuntime: { current: Runtime | null } = { current: null };
 const memoryAgents = new Map<string, string>();
 
-function ensureDirs(): void {
-  safeMkdir(DATA_DIR);
-  safeMkdir(AGENTS_DIR);
-}
-
 async function loadRuntime(): Promise<Runtime> {
-  ensureDirs();
   try {
     const rows = await sql<{ payload: Runtime }>("select payload from village_state where id = $1", ["main"]);
     if (rows[0]?.payload) {
@@ -125,14 +131,18 @@ async function loadRuntime(): Promise<Runtime> {
   } catch {
     if (memoryRuntime.current) return memoryRuntime.current;
   }
-  const disk = safeReadFile(RUNTIME);
+  const disk = await localDisk();
   if (disk) {
-    try {
-      const parsed = JSON.parse(disk) as Runtime;
-      memoryRuntime.current = parsed;
-      return parsed;
-    } catch {
-      // Ignore a corrupt local snapshot and keep the village usable.
+    disk.persist.safeMkdir(disk.dataDir);
+    const raw = disk.persist.safeReadFile(disk.runtimeFile);
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw) as Runtime;
+        memoryRuntime.current = parsed;
+        return parsed;
+      } catch {
+        // Ignore a corrupt local snapshot and keep the village usable.
+      }
     }
   }
   memoryRuntime.current ??= { tasks: [], approvals: [], hired: [] };
@@ -151,14 +161,23 @@ async function saveRuntime(rt: Runtime): Promise<void> {
   } catch {
     // Keep the in-memory snapshot if the database write fails.
   }
-  if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
-    safeWriteFile(RUNTIME, JSON.stringify(rt, null, 2));
+  const disk = await localDisk();
+  if (disk) {
+    disk.persist.safeMkdir(disk.dataDir);
+    disk.persist.safeWriteFile(disk.runtimeFile, JSON.stringify(rt, null, 2));
   }
 }
 
 async function readAgent(slug: string): Promise<{ persona: string; memory: string }> {
   if (!isAllowedAgentSlug(slug)) return { persona: "", memory: "" };
-  const persona = readAllowedAgentFile(AGENTS_DIR, slug, "persona.md") || AGENT_SEED[slug]?.persona || "";
+  const seed = AGENT_SEED[slug] ?? { persona: "", memory: "" };
+  let persona = seed.persona;
+  let fileMemory = seed.memory;
+  const disk = await localDisk();
+  if (disk) {
+    persona = disk.agentsafe.readAllowedAgentFile(disk.agentsDir, slug, "persona.md") || persona;
+    fileMemory = disk.agentsafe.readAllowedAgentFile(disk.agentsDir, slug, "memory.md") || fileMemory;
+  }
   try {
     const rows = await sql<{ body: string }>("select body from agent_memory where slug = $1", [slug]);
     if (rows[0]?.body) {
@@ -166,9 +185,8 @@ async function readAgent(slug: string): Promise<{ persona: string; memory: strin
       return { persona, memory: rows[0].body };
     }
   } catch {
-    // Fall through to memory or the persona folder.
+    // Fall through to bundled seed or local files.
   }
-  const fileMemory = readAllowedAgentFile(AGENTS_DIR, slug, "memory.md") || AGENT_SEED[slug]?.memory || "";
   return {
     persona,
     memory: memoryAgents.get(slug) ?? fileMemory,
@@ -191,9 +209,8 @@ async function appendMemory(slug: string, note: string): Promise<boolean> {
   } catch {
     // Chat and tasks must still return if persistence is unavailable.
   }
-  if (!(process.env.CURSOR_APP_ID ?? "").trim()) {
-    writeAllowedAgentMemory(AGENTS_DIR, slug, body);
-  }
+  const disk = await localDisk();
+  if (disk) disk.agentsafe.writeAllowedAgentMemory(disk.agentsDir, slug, body);
   return true;
 }
 
@@ -552,13 +569,14 @@ async function agentList() {
 }
 
 export async function handleVillageApi(request: Request): Promise<Response> {
+  let requestKey = "";
+  try {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/api/")) return json(404, { error: "Not found" });
   const denied = await requireViewer(request);
   if (denied) return denied;
-  const requestKey = headerOpenRouterKey(request);
+  requestKey = headerOpenRouterKey(request);
 
-  try {
     const rt = await loadRuntime();
     if (request.method === "GET" && url.pathname === "/api/state") {
       const llm = currentLlmStatus(requestKey);

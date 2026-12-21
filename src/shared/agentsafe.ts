@@ -1,23 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { DIRECTORS } from "./org";
 import { safeMkdir, safeWriteFile } from "./persist";
+import { AGENT_FILES, isAllowedAgentSlug } from "./agentslug";
 
-export const AGENT_SLUG_RE = /^[a-z0-9-]+$/;
-export const ALLOWED_AGENT_SLUGS = new Set(["grok-bot", ...DIRECTORS.map((d) => d.slug)]);
-export const AGENT_FILES = new Set(["persona.md", "memory.md"]);
-
-export function decodeAgentSlug(raw: string): string | null {
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return null;
-  }
-}
-
-export function isAllowedAgentSlug(slug: string): boolean {
-  return AGENT_SLUG_RE.test(slug) && ALLOWED_AGENT_SLUGS.has(slug);
-}
+export { AGENT_FILES, AGENT_SLUG_RE, ALLOWED_AGENT_SLUGS, decodeAgentSlug, isAllowedAgentSlug } from "./agentslug";
 
 export function isInsideRoot(root: string, resolved: string): boolean {
   const base = path.resolve(root);
@@ -44,9 +30,13 @@ export function resolveAgentFile(agentsDir: string, slug: string, fileName: stri
 }
 
 export function readAllowedAgentFile(agentsDir: string, slug: string, fileName: "persona.md" | "memory.md"): string | null {
-  const file = resolveAgentFile(agentsDir, slug, fileName);
-  if (!file) return null;
-  return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  try {
+    const file = resolveAgentFile(agentsDir, slug, fileName);
+    if (!file) return null;
+    return fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  } catch {
+    return null;
+  }
 }
 
 export function writeAllowedAgentMemory(agentsDir: string, slug: string, body: string): boolean {

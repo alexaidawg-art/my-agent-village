@@ -1,4 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { POST as chatPost } from "../api/chat";
+import { GET as stateGet } from "../api/state";
 import { handleVillageApi } from "../server/village";
 import { api } from "../src/api";
 
@@ -47,6 +50,63 @@ describe("published village API", () => {
     const body = (await response.json()) as { reply: string; speaker: string };
     expect(body.speaker).toBe("Claude");
     expect(body.reply.length).toBeGreaterThan(0);
+  });
+
+  it("answers through the published chat and state entrypoints without local agent files", async () => {
+    const chat = await chatPost(
+      new Request("https://agent-village-4be1.apps.grok.bot/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId: "pixel", message: "Hello Claude" }),
+      }),
+    );
+    expect(chat.status).toBe(200);
+    expect(chat.headers.get("content-type")).toContain("application/json");
+    const chatBody = (await chat.json()) as { speaker: string; reply: string };
+    expect(chatBody.speaker).toBe("Claude");
+    expect(chatBody.reply).toContain("Claude");
+
+    const state = await stateGet(new Request("https://agent-village-4be1.apps.grok.bot/api/state"));
+    expect(state.status).toBe(200);
+    const stateBody = (await state.json()) as { agents: { persona: string }[] };
+    expect(stateBody.agents.length).toBe(7);
+    expect(stateBody.agents.every((agent) => agent.persona.length > 0)).toBe(true);
+  });
+
+  it("bundles the published chat entrypoint without import.meta or a missing identity.dev.js", () => {
+    execFileSync(
+      "npx",
+      [
+        "--yes",
+        "esbuild",
+        "api/chat.ts",
+        "--bundle",
+        "--platform=node",
+        "--format=cjs",
+        "--packages=external",
+        "--outfile=/tmp/village-chat-fn.cjs",
+      ],
+      { cwd: process.cwd(), stdio: "pipe" },
+    );
+    const loaded = execFileSync(
+      "node",
+      [
+        "-e",
+        `const mod = require("/tmp/village-chat-fn.cjs");
+         if (typeof mod.POST !== "function") throw new Error("POST export missing");
+         mod.POST(new Request("https://example.test/api/chat", {
+           method: "POST",
+           headers: { "content-type": "application/json" },
+           body: JSON.stringify({ agentId: "pixel", message: "Hello Claude" }),
+         })).then(async (res) => {
+           const body = await res.json();
+           if (res.status !== 200 || !body.reply) throw new Error("chat failed " + res.status + " " + JSON.stringify(body));
+           console.log("ok");
+         }).catch((err) => { console.error(err); process.exit(1); });`,
+      ],
+      { encoding: "utf8" },
+    );
+    expect(loaded).toContain("ok");
   });
 
   it("keeps the browser client pointed at the same published routes", () => {
