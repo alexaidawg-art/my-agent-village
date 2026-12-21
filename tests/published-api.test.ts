@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { POST as chatPost } from "../api/chat";
+import { GET as pingGet } from "../api/ping";
 import { GET as stateGet } from "../api/state";
 import { handleVillageApi } from "../server/village";
 import { api } from "../src/api";
@@ -52,6 +53,12 @@ describe("published village API", () => {
     expect(body.reply.length).toBeGreaterThan(0);
   });
 
+  it("answers the zero-dependency ping route", async () => {
+    const response = pingGet();
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ ok: true, service: "village" });
+  });
+
   it("answers through the published chat and state entrypoints without local agent files", async () => {
     const chat = await chatPost(
       new Request("https://agent-village-4be1.apps.grok.bot/api/chat", {
@@ -84,7 +91,7 @@ describe("published village API", () => {
         "--platform=node",
         "--format=cjs",
         "--packages=external",
-        "--outfile=/tmp/village-chat-fn.cjs",
+        "--outfile=node_modules/.cache/village-chat-fn.cjs",
       ],
       { cwd: process.cwd(), stdio: "pipe" },
     );
@@ -92,7 +99,7 @@ describe("published village API", () => {
       "node",
       [
         "-e",
-        `const mod = require("/tmp/village-chat-fn.cjs");
+        `const mod = require("./node_modules/.cache/village-chat-fn.cjs");
          if (typeof mod.POST !== "function") throw new Error("POST export missing");
          mod.POST(new Request("https://example.test/api/chat", {
            method: "POST",
@@ -102,11 +109,46 @@ describe("published village API", () => {
            const body = await res.json();
            if (res.status !== 200 || !body.reply) throw new Error("chat failed " + res.status + " " + JSON.stringify(body));
            console.log("ok");
+           process.exit(0);
          }).catch((err) => { console.error(err); process.exit(1); });`,
       ],
       { encoding: "utf8" },
     );
     expect(loaded).toContain("ok");
+
+    execFileSync(
+      "npx",
+      [
+        "--yes",
+        "esbuild",
+        "api/chat.ts",
+        "--bundle",
+        "--platform=node",
+        "--format=esm",
+        "--packages=external",
+        "--outfile=node_modules/.cache/village-chat-fn.mjs",
+      ],
+      { cwd: process.cwd(), stdio: "pipe" },
+    );
+    const esm = execFileSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `import { POST } from "./node_modules/.cache/village-chat-fn.mjs";
+         const res = await POST(new Request("https://example.test/api/chat", {
+           method: "POST",
+           headers: { "content-type": "application/json" },
+           body: JSON.stringify({ agentId: "lumen", message: "Hey how are you" }),
+         }));
+         const body = await res.json();
+         if (res.status !== 200 || !body.reply) throw new Error("esm chat failed " + res.status);
+         console.log("ok");
+         process.exit(0);`,
+      ],
+      { cwd: process.cwd(), encoding: "utf8" },
+    );
+    expect(esm).toContain("ok");
   });
 
   it("keeps the browser client pointed at the same published routes", () => {

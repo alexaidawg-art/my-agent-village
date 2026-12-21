@@ -571,8 +571,9 @@ async function agentList() {
 export async function handleVillageApi(request: Request): Promise<Response> {
   let requestKey = "";
   try {
-  const url = new URL(request.url);
+  const url = new URL(request.url, "https://village.local");
   if (!url.pathname.startsWith("/api/")) return json(404, { error: "Not found" });
+  if (url.pathname === "/api/ping") return json(200, { ok: true, service: "village" });
   const denied = await requireViewer(request);
   if (denied) return denied;
   requestKey = headerOpenRouterKey(request);

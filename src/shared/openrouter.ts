@@ -141,8 +141,62 @@ function readableOpenRouterReason(status: number, body: string, key: string): st
   if (status === 401 || status === 403) return clean || "OpenRouter rejected this key";
   if (status === 404) return clean || "that model ID is not available";
   if (status === 429) return clean || "rate limit";
-  if (status >= 500) return clean || `OpenRouter server error (${status})`;
-  return clean || `OpenRouter HTTP ${status}`;
+  if (status >= 500) return clean ? `OpenRouter ${status}: ${clean}` : `OpenRouter ${status}`;
+  return clean ? `OpenRouter ${status}: ${clean}` : `OpenRouter ${status}`;
+}
+
+const FALLBACK_OPENROUTER_MODEL = "openai/gpt-4o-mini";
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function completeOpenRouterOnce(options: {
+  model: string;
+  system: string;
+  user: string;
+  key: string;
+  fetchImpl: typeof fetch;
+  timeoutMs: number;
+}): Promise<OpenRouterResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+  try {
+    const res = await options.fetchImpl(OPENROUTER_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${options.key}`,
+        "HTTP-Referer": "https://my-agent-village.local",
+        "X-Title": "My Agent Village",
+      },
+      body: JSON.stringify(buildOpenRouterPayload(options.model, options.system, options.user)),
+      signal: controller.signal,
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      return { ok: false, reason: readableOpenRouterReason(res.status, raw, options.key), model: options.model };
+    }
+    let data: { choices?: { message?: { content?: string } }[] } = {};
+    try {
+      data = JSON.parse(raw) as { choices?: { message?: { content?: string } }[] };
+    } catch {
+      return { ok: false, reason: "OpenRouter returned an unreadable reply", model: options.model };
+    }
+    const text = data.choices?.[0]?.message?.content?.trim();
+    if (!text) return { ok: false, reason: "the live model returned an empty reply", model: options.model };
+    return { ok: true, text: redactSecrets(text, options.key), model: options.model };
+  } catch (err) {
+    const aborted = err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message));
+    return { ok: false, reason: aborted ? "OpenRouter timeout" : "could not reach OpenRouter", model: options.model };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function shouldRetry(result: OpenRouterResult): boolean {
+  if (result.ok) return false;
+  return /OpenRouter 5\d\d|timeout|could not reach OpenRouter|unreadable/i.test(result.reason);
 }
 
 export async function completeOpenRouter(options: {
@@ -160,39 +214,28 @@ export async function completeOpenRouter(options: {
   const model = modelForAgent(options.slug, env);
   const fetchImpl = options.fetchImpl ?? fetch;
   const timeoutMs = options.timeoutMs ?? OPENROUTER_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const res = await fetchImpl(OPENROUTER_URL, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${key}`,
-        "HTTP-Referer": "https://my-agent-village.local",
-        "X-Title": "My Agent Village",
-      },
-      body: JSON.stringify(buildOpenRouterPayload(model, options.system, options.user)),
-      signal: controller.signal,
-    });
-    const raw = await res.text();
-    if (!res.ok) {
-      return { ok: false, reason: readableOpenRouterReason(res.status, raw, key), model };
-    }
-    let data: { choices?: { message?: { content?: string } }[] } = {};
-    try {
-      data = JSON.parse(raw) as { choices?: { message?: { content?: string } }[] };
-    } catch {
-      return { ok: false, reason: "OpenRouter returned an unreadable reply", model };
-    }
-    const text = data.choices?.[0]?.message?.content?.trim();
-    if (!text) return { ok: false, reason: "the live model returned an empty reply", model };
-    return { ok: true, text: redactSecrets(text, key), model };
-  } catch (err) {
-    const aborted = err instanceof Error && (err.name === "AbortError" || /abort/i.test(err.message));
-    return { ok: false, reason: aborted ? "timeout" : "could not reach OpenRouter", model };
-  } finally {
-    clearTimeout(timer);
+  const first = await completeOpenRouterOnce({ model, system: options.system, user: options.user, key, fetchImpl, timeoutMs });
+  if (first.ok) return first;
+  let latest: OpenRouterFailure = first;
+  if (shouldRetry(first)) {
+    await sleep(500);
+    const retried = await completeOpenRouterOnce({ model, system: options.system, user: options.user, key, fetchImpl, timeoutMs });
+    if (retried.ok) return retried;
+    latest = retried;
   }
+  if (model !== FALLBACK_OPENROUTER_MODEL && shouldRetry(latest)) {
+    const fallback = await completeOpenRouterOnce({
+      model: FALLBACK_OPENROUTER_MODEL,
+      system: options.system,
+      user: options.user,
+      key,
+      fetchImpl,
+      timeoutMs,
+    });
+    if (fallback.ok) return fallback;
+    return { ok: false, reason: `${latest.reason}; fallback ${fallback.reason}`, model };
+  }
+  return latest;
 }
 
 export async function testOpenRouterKey(options: {

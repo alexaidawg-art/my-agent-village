@@ -94,13 +94,26 @@ function requestHeaders(): Record<string, string> {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+function sanitizeDiagnostic(text: string): string {
+  return text
+    .replace(/sk-or-v1-[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+}
+
 async function readJsonBody(res: Response): Promise<Record<string, unknown>> {
   const raw = await res.text();
   if (!raw.trim()) return {};
   try {
     return JSON.parse(raw) as Record<string, unknown>;
   } catch {
-    throw new Error(res.ok ? "The village returned an unreadable reply." : `Village request failed (HTTP ${res.status}).`);
+    const snippet = sanitizeDiagnostic(raw);
+    if (!res.ok) {
+      throw new Error(snippet ? `HTTP ${res.status}: ${snippet}` : `HTTP ${res.status}`);
+    }
+    throw new Error("The village returned an unreadable reply.");
   }
 }
 
@@ -115,7 +128,7 @@ async function json<T>(url: string, init?: RequestInit): Promise<T> {
     });
     const body = await readJsonBody(res);
     if (!res.ok) {
-      throw new Error(String(body.error || res.statusText || `HTTP ${res.status}`));
+      throw new Error(sanitizeDiagnostic(String(body.error || res.statusText || `HTTP ${res.status}`)) || `HTTP ${res.status}`);
     }
     return body as T;
   } catch (err) {

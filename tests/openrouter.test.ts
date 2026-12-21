@@ -107,6 +107,7 @@ describe("OpenRouter model routing", () => {
       reason: "could not reach OpenRouter",
       model: "openai/gpt-4o-mini",
     });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
     expect(openRouterStatus({ OPENROUTER_API_KEY: "test-key" }, true).badge).toBe(
       "Local mode · $0 · OpenRouter fallback",
     );

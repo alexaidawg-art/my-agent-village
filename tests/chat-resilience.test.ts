@@ -31,7 +31,7 @@ describe("chat resilience and next-task awareness", () => {
       fetchImpl: fetchImpl as unknown as typeof fetch,
       timeoutMs: 20,
     });
-    expect(result).toEqual({ ok: false, reason: "timeout", model: "perplexity/sonar" });
+    expect(result).toEqual({ ok: false, reason: "OpenRouter timeout; fallback OpenRouter timeout", model: "perplexity/sonar" });
   });
 
   it("reports the exact OpenRouter connection failure", async () => {
