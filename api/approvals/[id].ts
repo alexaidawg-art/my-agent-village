@@ -1,11 +1,12 @@
-import { GET as handleGet, POST as handlePost, default as handleNode } from "../../server/api-entry.js";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { handleApiRequest } from "../_lib/api-entry.js";
 
-export async function GET(request: Request): Promise<Response> {
-  return handleGet(request);
+export async function GET(request: Request | IncomingMessage, res?: ServerResponse): Promise<Response | void> {
+  return handleApiRequest(request, res);
 }
 
-export async function POST(request: Request): Promise<Response> {
-  return handlePost(request);
+export async function POST(request: Request | IncomingMessage, res?: ServerResponse): Promise<Response | void> {
+  return handleApiRequest(request, res);
 }
 
-export default handleNode;
+export default handleApiRequest;

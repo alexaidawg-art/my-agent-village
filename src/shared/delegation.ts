@@ -1,5 +1,5 @@
-import { DIRECTORS, directorById, directorBySlug } from "./org";
-import { routeTask, type RouteResult } from "./routing";
+import { DIRECTORS, directorById, directorBySlug } from "./org.js";
+import { routeTask, type RouteResult } from "./routing.js";
 
 const SMALLTALK =
   /^(hi|hello|hey|thanks|thank you|ok|okay|yo|good morning|good evening|how are you|what's up|whats up)[\s!.?]*$/i;

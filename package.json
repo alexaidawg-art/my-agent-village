@@ -10,7 +10,7 @@
     "serve": "NODE_ENV=production tsx server/index.ts",
     "build": "tsc --noEmit && vite build && node scripts/migrate.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run && npm run typecheck && npm run build",
+    "test": "vitest run && npm run typecheck && npm run build && node scripts/test-node-api.mjs",
     "preview": "vite preview"
   },
   "engines": {

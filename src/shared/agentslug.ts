@@ -1,4 +1,4 @@
-import { DIRECTORS } from "./org";
+import { DIRECTORS } from "./org.js";
 
 export const AGENT_SLUG_RE = /^[a-z0-9-]+$/;
 export const ALLOWED_AGENT_SLUGS = new Set(["grok-bot", ...DIRECTORS.map((d) => d.slug)]);

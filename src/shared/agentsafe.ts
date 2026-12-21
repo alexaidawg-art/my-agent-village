@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { safeMkdir, safeWriteFile } from "./persist";
-import { AGENT_FILES, isAllowedAgentSlug } from "./agentslug";
+import { safeMkdir, safeWriteFile } from "./persist.js";
+import { AGENT_FILES, isAllowedAgentSlug } from "./agentslug.js";
 
-export { AGENT_FILES, AGENT_SLUG_RE, ALLOWED_AGENT_SLUGS, decodeAgentSlug, isAllowedAgentSlug } from "./agentslug";
+export { AGENT_FILES, AGENT_SLUG_RE, ALLOWED_AGENT_SLUGS, decodeAgentSlug, isAllowedAgentSlug } from "./agentslug.js";
 
 export function isInsideRoot(root: string, resolved: string): boolean {
   const base = path.resolve(root);

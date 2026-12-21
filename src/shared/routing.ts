@@ -1,4 +1,4 @@
-import { DIRECTORS, type AgentDef } from "./org";
+import { DIRECTORS, type AgentDef } from "./org.js";
 
 export interface RouteResult {
   slug: string;

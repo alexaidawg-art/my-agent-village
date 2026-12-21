@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 import { POST as chatPost } from "../api/chat";
+import { GET as healthGet } from "../api/health";
 import { GET as pingGet } from "../api/ping";
 import { GET as stateGet } from "../api/state";
 import { handleVillageApi } from "../server/village";
@@ -53,10 +54,15 @@ describe("published village API", () => {
     expect(body.reply.length).toBeGreaterThan(0);
   });
 
-  it("answers the zero-dependency ping route", async () => {
-    const response = pingGet();
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ ok: true, service: "village" });
+  it("answers the zero-dependency ping and health routes", async () => {
+    const ping = pingGet();
+    expect(ping).toBeInstanceOf(Response);
+    expect((ping as Response).status).toBe(200);
+    expect(await (ping as Response).json()).toEqual({ ok: true, service: "village" });
+    const health = healthGet();
+    expect(health).toBeInstanceOf(Response);
+    expect((health as Response).status).toBe(200);
+    expect(await (health as Response).json()).toEqual({ ok: true, service: "village" });
   });
 
   it("answers through the published chat and state entrypoints without local agent files", async () => {
@@ -67,15 +73,19 @@ describe("published village API", () => {
         body: JSON.stringify({ agentId: "pixel", message: "Hello Claude" }),
       }),
     );
-    expect(chat.status).toBe(200);
-    expect(chat.headers.get("content-type")).toContain("application/json");
-    const chatBody = (await chat.json()) as { speaker: string; reply: string };
+    expect(chat).toBeInstanceOf(Response);
+    const chatResponse = chat as Response;
+    expect(chatResponse.status).toBe(200);
+    expect(chatResponse.headers.get("content-type")).toContain("application/json");
+    const chatBody = (await chatResponse.json()) as { speaker: string; reply: string };
     expect(chatBody.speaker).toBe("Claude");
     expect(chatBody.reply).toContain("Claude");
 
     const state = await stateGet(new Request("https://agent-village-4be1.apps.grok.bot/api/state"));
-    expect(state.status).toBe(200);
-    const stateBody = (await state.json()) as { agents: { persona: string }[] };
+    expect(state).toBeInstanceOf(Response);
+    const stateResponse = state as Response;
+    expect(stateResponse.status).toBe(200);
+    const stateBody = (await stateResponse.json()) as { agents: { persona: string }[] };
     expect(stateBody.agents.length).toBe(7);
     expect(stateBody.agents.every((agent) => agent.persona.length > 0)).toBe(true);
   });

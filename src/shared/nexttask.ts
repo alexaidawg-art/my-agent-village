@@ -1,4 +1,4 @@
-import { DIRECTORS, GROK_BOT } from "./org";
+import { DIRECTORS, GROK_BOT } from "./org.js";
 
 export interface TaskBriefItem {
   text: string;
